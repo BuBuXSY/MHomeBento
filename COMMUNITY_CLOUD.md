@@ -35,6 +35,42 @@ guarantee the upstream account protocol, settings or services remain available.
 On Windows use the virtual environment's `Scripts\mijiaAPI.exe` and an
 owner-only local NTFS directory/ACL. Never use a public network share.
 
+### ✨ Guided setup / 扫码后的交互式向导
+
+First sign in yourself using the independently installed provider's QR command
+above. After installing `requirements-community.txt`, the following command
+replaces separate home-list, config-prepare, discovery and import-preview steps.
+
+```sh
+EXE="$HOME/.local/mijia-provider/bin/mijiaAPI"
+STATE="$(cd "$HOME/.config/mhomebento-community" && pwd -P)"
+DEST="$(cd "$HOME" && pwd -P)/mhomebento-community-gateway"
+python3 community_setup.py wizard --executable "$EXE" --state-dir "$STATE" --dir "$DEST"
+python3 mhomebento.py check --config "$DEST/config.json"
+python3 mhomebento.py serve --config "$DEST/config.json"
+# In another terminal:
+python3 mhome.py --token-file "$DEST/read.token" --json audit --limit 5
+```
+
+On Windows, use an absolute path to the provider venv's `Scripts\mijiaAPI.exe`,
+its existing owner-only state directory, and a new local absolute configuration
+directory. Run `python -X utf8 community_setup.py wizard ...` from an
+interactive PowerShell terminal. OpenWrt users need Python and the optional
+SDK installed; actual router resource usage and device authorization still
+require onsite verification.
+
+向导先由使用者明确确认读取家庭，再通过编号选定一个家庭、查看覆盖统计、
+按编号选择设备（或明确输入 ALL），最后输入 YES 创建新私有配置。
+重复名称不会自动匹配，保存前重新核对选中设备的精确身份与型号，
+目录改变则拒绝。一个家庭一个配置；若有两家，请分别运行，并在手动启动
+不同网关时使用不同环回端口和各自私有凭证，按 [README](README.md)
+配置精确允许的 Host/Origin；不自动合并家庭或创建公网监听。
+本向导必须在现场交互终端运行，不接受管道或 AI 自动确认。
+不会主动登录、读取凭据内容、启动网关、修改家电、打开控制权限或覆盖
+已有配置。若中断导致新目录部分创建，请检查后选择另一新目录，不自动删除。
+仅本地显示家庭/设备名称（防终端控制符），不会输出原始账号或设备 ID。
+以下为详细的分步方式，仍然可用。
+
 ### 📲 MHomeBento owner setup / 本机扫码后配置
 
 After upstream QR login, install the optional local MCP client dependency in the Python environment used by MHomeBento. The upstream provider remains in a **separate** virtual environment.

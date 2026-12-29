@@ -234,13 +234,17 @@ class MijiaProvider:
             out.append({"id":ident,"name":safe_label(x.get("name"),"未命名")})
         return out
 
+    def inventory(self):
+        """Local owner setup only: exact candidates and coverage from the same response."""
+        rows, report = catalog_coverage(self.call("list_devices", {"home_id": self.home}), self.home)
+        return [{k: v for k, v in row.items() if k != "_online"} for row in rows], report
+
     def coverage(self):
         """Owner-only, aggregate diagnostic. No private IDs/names or properties."""
-        return catalog_coverage(self.call("list_devices", {"home_id": self.home}), self.home)[1]
+        return self.inventory()[1]
 
     def discover(self):
-        rows = candidate_rows(self.call("list_devices", {"home_id":self.home}), self.home)
-        return [{k:v for k,v in row.items() if k != "_online"} for row in rows]
+        return self.inventory()[0]
 
     def read(self, d):
         check_identity(d)
