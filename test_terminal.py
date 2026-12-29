@@ -28,13 +28,19 @@ class TerminalTests(unittest.TestCase):
     def cli(self,*args):
         return subprocess.run([sys.executable,self.script,"--url",self.url,"--token-file",str(self.root/"read.token"),*args],capture_output=True,text=True)
     def test_terminal_real_cli_home_and_rooms(self):
-        r=self.cli("home");self.assertEqual(r.returncode,0,r.stderr);self.assertIn("MHomeBento 0.6.0",r.stdout)
+        r=self.cli("home");self.assertEqual(r.returncode,0,r.stderr);self.assertIn("MHomeBento 0.7.0",r.stdout)
         r=self.cli("rooms");self.assertEqual(r.returncode,0,r.stderr);self.assertIn("客厅",r.stdout)
     def test_terminal_exact_state_and_find(self):
         r=self.cli("--json","devices","--kind","light");self.assertEqual(r.returncode,0,r.stderr)
         rows=json.loads(r.stdout)["devices"];self.assertEqual([x["id"] for x in rows],[self.id])
         r=self.cli("state",self.id);self.assertEqual(r.returncode,0,r.stderr);self.assertIn("off",r.stdout)
         self.assertNotIn((self.root/"read.token").read_text().strip(),r.stdout)
+    def test_terminal_daily_commands(self):
+        for cmd in (("auth",),("profile",self.id),("room","客厅"),("history",self.id)):
+            with self.subTest(cmd=cmd):
+                r=self.cli("--json",*cmd)
+                self.assertEqual(r.returncode,0,r.stderr)
+                self.assertIsInstance(json.loads(r.stdout),dict)
     def test_terminal_pipe_cannot_control(self):
         r=self.cli("set",self.id,"power","true","--control-token-file",str(self.root/"control.token"))
         self.assertNotEqual(r.returncode,0)

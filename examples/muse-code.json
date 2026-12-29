@@ -1,0 +1,13 @@
+{
+  "mcp_servers": {
+    "mhomebento": {
+      "transport": "streamable_http",
+      "url": "https://router.example.invalid/mcp",
+      "headers": {
+        "Authorization": "Bearer ${MHOME_MCP_TOKEN}"
+      },
+      "mode": "optional",
+      "enabled": true
+    }
+  }
+}

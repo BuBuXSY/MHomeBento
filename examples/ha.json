@@ -22,7 +22,8 @@
         "brightness",
         "color_temperature"
       ],
-      "ha_device_id": null
+      "ha_device_id": null,
+      "record_history": false
     },
     {
       "id": "room_fan",
@@ -34,7 +35,8 @@
         "power",
         "percentage"
       ],
-      "ha_device_id": null
+      "ha_device_id": null,
+      "record_history": false
     },
     {
       "id": "room_temperature",
@@ -43,7 +45,8 @@
       "kind": "sensor",
       "entity_id": "sensor.example",
       "allowed_ops": [],
-      "ha_device_id": null
+      "ha_device_id": null,
+      "record_history": false
     },
     {
       "id": "robot_vacuum",
@@ -52,8 +55,11 @@
       "kind": "vacuum",
       "entity_id": "vacuum.example",
       "allowed_ops": [],
-      "ha_device_id": null
+      "ha_device_id": null,
+      "record_history": false
     }
   ],
-  "scenes": []
+  "scenes": [],
+  "history_enabled": false,
+  "history_limit": 256
 }

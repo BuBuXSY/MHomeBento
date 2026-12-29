@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MHomeBento 0.6.0: small, authenticated, allowlisted home MCP gateway."""
+"""MHomeBento 0.7.0: small, authenticated, allowlisted home MCP gateway."""
 import argparse
 import hmac
 import ipaddress
@@ -12,18 +12,21 @@ import secrets
 import stat
 import sys
 import time
+from collections import deque
+from datetime import datetime, timezone
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib import request, parse, error
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 MAX_BODY = 65536
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 DOMAINS = {"light", "fan", "climate", "sensor", "binary_sensor", "vacuum", "cover", "humidifier", "media_player"}
 ATTRS = {"brightness", "percentage", "temperature", "current_temperature",
          "temperature_unit", "unit_of_measurement", "hvac_modes", "min_temp", "max_temp",
          "supported_color_modes", "supported_features", "battery_level", "current_position",
-         "humidity", "current_humidity", "color_temp_kelvin", "min_color_temp_kelvin", "max_color_temp_kelvin", "rgb_color", "color_mode"}
+         "humidity", "current_humidity", "color_temp_kelvin", "min_color_temp_kelvin", "max_color_temp_kelvin", "rgb_color", "color_mode", "device_class", "state_class", "preset_mode", "fan_mode", "hvac_action",
+         "percentage_step", "speed_count", "pm25", "pm10", "filter_life", "filter_life_remaining"}
 OPS = {"light": {"power", "brightness", "color_temperature"}, "fan": {"power", "percentage"},
        "climate": {"cool_temperature"}, "sensor": set(), "binary_sensor": set(),
        "vacuum": {"vacuum_start","vacuum_pause","vacuum_dock"}, "cover": set(), "humidifier": set(), "media_player": set()}
@@ -49,6 +52,30 @@ def write_new(p, value):
 def integer(x, lo, hi):
     return type(x) is int and lo <= x <= hi
 
+def clean_text(value,limit=120):
+    if not isinstance(value,str) or not value.strip() or len(value)>limit or any(ord(ch)<32 or 127<=ord(ch)<=159 for ch in value):return None
+    return value
+
+def clean_scalar(v):
+    if type(v) is bool:return v
+    if type(v) in (int,float):
+        try:return v if math.isfinite(v) and abs(v)<=1e12 else None
+        except OverflowError:return None
+    return clean_text(v)
+
+def clean_attrs(attrs):
+    result={}
+    for k,v in attrs.items():
+        if k not in ATTRS:continue
+        if isinstance(v,list):
+            if k not in {"supported_color_modes","hvac_modes","rgb_color"} or len(v)>20:continue
+            items=[clean_scalar(x) for x in v]
+            if all(x is not None for x in items):result[k]=items
+        else:
+            x=clean_scalar(v)
+            if x is not None:result[k]=x
+    return result
+
 def enrollment_id(entity):
     import hashlib
     # Stable, bounded ID; hash avoids collisions across long entity IDs.
@@ -60,11 +87,19 @@ def schema(properties, required):
 
 # Constant read-only HA template: discovers only Xiaomi Home entities and inherited rooms.
 # Never interpolate client data or expose /api/template through MCP tools.
-MIHOME_DIRECTORY_TEMPLATE = """{% set ns = namespace(rows=[]) %}{% for e in integration_entities('xiaomi_home') %}{% set ns.rows = ns.rows + [dict(entity_id=e, ha_device_id=device_id(e), name=state_attr(e,'friendly_name') or e, room=area_name(e) or '未分配')] %}{% endfor %}{{ ns.rows | to_json }}"""
+MIHOME_DIRECTORY_TEMPLATE = """{% set ns = namespace(rows=[]) %}{% for e in integration_entities('xiaomi_home') %}{% set ns.rows = ns.rows + [dict(entity_id=e, ha_device_id=device_id(e), manufacturer=device_attr(device_id(e),'manufacturer') if device_id(e) else none, model=device_attr(device_id(e),'model') if device_id(e) else none, sw_version=device_attr(device_id(e),'sw_version') if device_id(e) else none, hw_version=device_attr(device_id(e),'hw_version') if device_id(e) else none, name=state_attr(e,'friendly_name') or e, room=area_name(e) or '未分配')] %}{% endfor %}{{ ns.rows | to_json }}"""
 DEVICE_PARAM = {"type":"string", "description":"Exact allowlisted device ID from list_devices"}
 TOOLS = [
     {"name":"get_gateway_info", "description":"Report configured backend, version and enrolled counts without contacting appliances or revealing credentials.",
      "inputSchema":schema({}, []), "annotations":{"readOnlyHint":True}},
+    {"name":"get_connection_status","description":"Check the gateway's authorized official Xiaomi Home directory. No account details, device operations or login actions.",
+     "inputSchema":schema({}, []),"annotations":{"readOnlyHint":True}},
+    {"name":"get_device_profile","description":"Read one enrolled device's model/firmware metadata and current capability evidence. No device action.",
+     "inputSchema":schema({"device_id":DEVICE_PARAM},["device_id"]),"annotations":{"readOnlyHint":True}},
+    {"name":"get_room_overview","description":"Read one exact enrolled room, with bounded state page and enrolled type counts; follow next_offset.",
+     "inputSchema":schema({"room":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":10}},["room"]),"annotations":{"readOnlyHint":True}},
+    {"name":"get_device_history","description":"Read recent opt-in in-memory gateway observations/control results for one exact device. Not cloud history or continuous monitoring.",
+     "inputSchema":schema({"device_id":DEVICE_PARAM,"limit":{"type":"integer","minimum":1,"maximum":50}},["device_id"]),"annotations":{"readOnlyHint":True}},
     {"name":"list_devices", "description":"List only owner-enrolled devices. No discovery or account data.",
      "inputSchema":schema({}, []), "annotations":{"readOnlyHint":True}},
     {"name":"get_device_state", "description":"Read a single enrolled device without controlling it.",
@@ -109,6 +144,7 @@ class HomeAssistant:
         self.token = secret_file(config["ha_token_file"])
         self.opener = request.build_opener(request.ProxyHandler({}), NoRedirect())
         self._xiaomi_members={}
+        self._profiles={}
         self._members_at=None
     def api(self,path,body=None):
         req=request.Request(self.base+path, data=None if body is None else json.dumps(body).encode(),
@@ -125,8 +161,8 @@ class HomeAssistant:
             raise Rejected("Unexpected device response")
         attrs=raw.get("attributes",{})
         if not isinstance(attrs,dict):raise Rejected("Malformed device attributes")
-        result={"state":raw.get("state"),"attributes":{k:v for k,v in attrs.items() if k in ATTRS},
-                "last_updated":raw.get("last_updated")}
+        result={"state":clean_text(raw["state"]) or "unknown","attributes":clean_attrs(attrs),
+                "last_updated":clean_text(raw.get("last_updated"))}
         return result
     def read(self,d,*,cached=False):
         self.require_xiaomi(d,fresh=not cached)
@@ -142,7 +178,7 @@ class HomeAssistant:
         # Scope reads to enrolled IDs; do not fetch the entire private HA state list.
         result={}
         if not devices:return result
-        self._xiaomi_members={};self._members_at=None
+        self._xiaomi_members={};self._profiles={};self._members_at=None
         try:self.discover()
         except Rejected:
             return {d["id"]:{"state":"unavailable","attributes":{}} for d in devices}
@@ -157,7 +193,7 @@ class HomeAssistant:
             try: rows=json.loads(rows)
             except ValueError: raise Rejected("Xiaomi Home directory returned invalid data")
         if not isinstance(rows,list): raise Rejected("Xiaomi Home directory unavailable; do not guess rooms")
-        out=[];seen={}
+        out=[];seen={};profiles={}
         for r in rows:
             if not isinstance(r,dict):continue
             e=r.get("entity_id")
@@ -168,15 +204,16 @@ class HomeAssistant:
                 ident=r.get("ha_device_id")
                 ident=ident if isinstance(ident,str) and re.fullmatch(r"[a-fA-F0-9]{32}",ident) else None
                 seen[e]=ident
+                profiles[e]={k:clean_text(r.get(k)) for k in ("manufacturer","model","sw_version","hw_version") if clean_text(r.get(k)) is not None}
                 out.append({"id":enrollment_id(e),"entity_id":e,"ha_device_id":ident,"kind":domain,"name":str(r.get("name",e))[:120],
                             "room":str(r.get("room") or "未分配")[:120],"allowed_ops":[]})
-        self._xiaomi_members=seen;self._members_at=time.monotonic()
+        self._xiaomi_members=seen;self._profiles=profiles;self._members_at=time.monotonic()
         return out
     def require_xiaomi(self,d,fresh=False,for_write=False):
         # Only the official integration's live entity registry establishes scope.
         # Refresh each single read and snapshot; share discovery within one bounded snapshot.
         if fresh or self._members_at is None or time.monotonic()-self._members_at>30:
-            self._xiaomi_members={};self._members_at=None
+            self._xiaomi_members={};self._profiles={};self._members_at=None
             self.discover()
         if d["entity_id"] not in self._xiaomi_members:
             raise Rejected("Entity not verified in the official Xiaomi Home integration")
@@ -360,6 +397,10 @@ class Gateway:
             try:self.backend=CommunityMijia(c,base)
             except BridgeError as e:raise Rejected(str(e)) from None
         else: raise Rejected("Unknown backend")
+        self.history_enabled=c.get("history_enabled") is True
+        history_limit=c.get("history_limit",256)
+        if not integer(history_limit,16,1024):raise Rejected("history_limit must be 16–1024")
+        self.history=deque(maxlen=history_limit)
         self.last_write={}
         self.scenes={}
         self.previews={}
@@ -383,12 +424,74 @@ class Gateway:
         if self.control_token and hmac.compare_digest(candidate.encode(),self.control_token.encode()): return "control"
         if hmac.compare_digest(candidate.encode(),self.read_token.encode()): return "read"
         return None
+    def record(self,d,event,status,**fields):
+        if not self.history_enabled or d.get("record_history") is not True:return
+        if self.kind not in {"demo","ha"} or (self.kind=="ha" and not d.get("ha_device_id")):return
+        row={"received_at":datetime.now(timezone.utc).isoformat(timespec="seconds"),
+             "device_id":d["id"],"event":event,"status":status}
+        if event=="observation":
+            state=fields.get("state")
+            if state in ("on","off","idle","cool","heat","auto","fan_only","dry","cleaning","paused","returning","docked","unavailable","unknown","offline"):
+                row["state"]=state
+            elif d["kind"]=="sensor" and fields.get("unit") in {"°C","°F","%","W","kW","kWh","Wh","lx","ppm","µg/m³","hPa","V","A"}:
+                try:
+                    value=float(state)
+                    if math.isfinite(value) and abs(value)<=1e12:row.update(value=value,unit=fields["unit"])
+                except (ValueError,TypeError,OverflowError):pass
+        if event=="control":
+            op=fields.get("operation");v=fields.get("value")
+            if op in OPS[d["kind"]] and type(v) in (bool,int):row.update(operation=op,value=v)
+        self.history.append(row)
+    def observe(self,d,data):
+        status=next(k for k,v in page_status([data]).items() if v)
+        attrs=data.get("attributes",{}) if isinstance(data,dict) else {}
+        self.record(d,"observation",status,state=data.get("state") if isinstance(data,dict) else None,
+                    unit=attrs.get("unit_of_measurement") if isinstance(attrs,dict) else None)
+        return data
     def read_device(self,d):
-        if self.kind=="mijia_cloud":
-            from cloud_bridge import BridgeError
-            try:return self.backend.read(d)
-            except BridgeError:raise Rejected("Cloud device state unavailable; verify local authorization") from None
-        return self.backend.read(d)
+        try:
+            if self.kind=="mijia_cloud":
+                from cloud_bridge import BridgeError
+                try:data=self.backend.read(d)
+                except BridgeError:raise Rejected("Cloud device state unavailable; verify local authorization") from None
+            else:data=self.backend.read(d)
+        except Rejected:
+            self.record(d,"observation","unavailable");raise
+        return self.observe(d,data)
+    def connection_status(self):
+        out={"backend":self.kind,"mcp_authenticated":True,"xiaomi_account_status":"not_verified",
+             "note":"Directory access is not proof of current Xiaomi OAuth token or device connectivity."}
+        if self.kind=="demo":out["directory_status"]="simulation"
+        elif self.kind=="ha":
+            try:
+                self.backend.discover()
+                matched=0;bound=0
+                for d in self.devices.values():
+                    try:
+                        self.backend.require_xiaomi(d);matched+=1
+                        if d.get("ha_device_id"):bound+=1
+                    except Rejected:pass
+                out.update(directory_status="accessible",enrolled_verified=matched,enrolled_bound=bound,enrolled_total=len(self.devices))
+            except Rejected:out["directory_status"]="unavailable"
+        else:out["directory_status"]="experimental_not_checked"
+        return out
+    def device_profile(self,d,role):
+        report=self.compatibility(d,role)
+        metadata={}
+        if self.kind=="ha" and report["read_status"]=="reported":
+            metadata=dict(self.backend._profiles.get(d["entity_id"],{}))
+        elif self.kind=="demo":metadata={"manufacturer":"Demo","model":"simulated_"+d["kind"]}
+        report.update(metadata=metadata,metadata_source="HA registry" if self.kind=="ha" else "simulation" if self.kind=="demo" else "not_verified")
+        return report
+    def device_history(self,d,limit):
+        if not integer(limit,1,50):raise Rejected("History limit must be 1–50")
+        enabled=self.history_enabled and d.get("record_history") is True and self.kind in {"demo","ha"}
+        if self.kind=="ha":
+            if not d.get("ha_device_id"):enabled=False
+            elif enabled:self.backend.require_xiaomi(d,fresh=True,for_write=True)
+        rows=[dict(x) for x in self.history if x["device_id"]==d["id"]] if enabled else []
+        return {"enabled":enabled,"events":rows[-limit:][::-1],"retained":len(rows),
+                "note":"Opt-in bounded in-memory gateway observations and control attempts only; no background polling, cloud history or persistent storage. Reset on restart."}
     def entry(self,d,role):
         return {"id":d["id"],"name":d["name"],"room":d["room"],"kind":d["kind"],
                 "allowed_ops":d.get("allowed_ops",[]) if role=="control" and self.write_enabled else [],
@@ -404,6 +507,24 @@ class Gateway:
                     "scope":"xiaomi_home_only" if self.kind=="ha" else "simulation" if self.kind=="demo" else "experimental_mi_home",
                     "devices":len(self.devices),"rooms":len({d["room"] for d in self.devices.values()}),
                     "scenes":len(self.scenes),"note":"Configuration only; does not establish backend connectivity."}
+        if name=="get_connection_status":
+            if args:raise Rejected("Unexpected arguments")
+            return self.connection_status()
+        if name=="get_room_overview":
+            if set(args)-{"room","offset","limit"} or not isinstance(args.get("room"),str) or len(args["room"])>120:
+                raise Rejected("Exact enrolled room required")
+            room=args["room"]
+            ds=[d for d in self.devices.values() if d["room"]==room]
+            if not ds:raise Rejected("Unknown enrolled room")
+            page=self.tool("get_home_snapshot",args,role)
+            counts={}
+            for d in ds:counts[d["kind"]]=counts.get(d["kind"],0)+1
+            return {"room":room,"enrolled_by_kind":counts,**page}
+        if name=="get_device_history":
+            if set(args)-{"device_id","limit"} or not isinstance(args.get("device_id"),str):raise Rejected("Exact enrolled device required")
+            d=self.devices.get(args["device_id"])
+            if d is None:raise Rejected("Unknown device ID")
+            return self.device_history(d,args.get("limit",20))
         if name=="list_devices":
             if args: raise Rejected("Unexpected arguments")
             return {"devices":[self.entry(d,role) for d in self.devices.values()]}
@@ -423,6 +544,7 @@ class Gateway:
             page=ds[offset:offset+effective_limit]
             if self.kind=="ha":
                 data=self.backend.snapshot(page) if page else {}
+                for d in page:self.observe(d,data[d["id"]])
             else:
                 data={}
                 # Only 10 devices max; individual LAN reads can be slower.
@@ -443,13 +565,14 @@ class Gateway:
                      ("kind" not in args or d["kind"]==args["kind"])]
             return {"devices":matches,"ambiguous":len(matches)>1,"note":"If multiple matches, ask user to identify the exact device ID."}
         if name in {"list_scenes","preview_scene","run_scene"}:return self.scene_tool(name,args,role)
-        if name not in {"get_device_state","get_device_capabilities","get_device_compatibility","set_device"}: raise Rejected("Unknown tool")
+        if name not in {"get_device_state","get_device_capabilities","get_device_compatibility","get_device_profile","set_device"}: raise Rejected("Unknown tool")
         required={"device_id"} if name!="set_device" else {"device_id","operation","value"}
         if set(args)!=required or not isinstance(args["device_id"],str): raise Rejected("Unexpected or missing arguments")
         d=self.devices.get(args["device_id"])
         if d is None: raise Rejected("Unknown device ID; use list_devices")
         if name=="get_device_compatibility":
             return self.compatibility(d,role)
+        if name=="get_device_profile":return self.device_profile(d,role)
         if name=="get_device_state": return {"device":self.entry(d,role),**self.read_device(d)}
         if name=="get_device_capabilities":
             state=self.read_device(d)
@@ -540,13 +663,17 @@ class Gateway:
 
     def execute(self,d,op,v):
         self.preflight(d,op,v)
+        self.record(d,"control","requested",operation=op,value=v)
         self.last_write[d["id"]]=time.monotonic()
         logging.info("control_requested device=%s operation=%s",d["id"],op)
         try:self.backend.set(d,op,v)
-        except Rejected:
+        except Exception:
+            self.record(d,"control","uncertain",operation=op,value=v)
             logging.warning("control_uncertain device=%s operation=%s",d["id"],op);raise
-        try:after=self.backend.read(d)
-        except Rejected:return {"device_id":d["id"],"status":"accepted_unverified","message":"Read-back failed; cannot confirm physical result. Do not retry automatically."}
+        try:after=self.read_device(d)
+        except Exception:
+            self.record(d,"control","accepted_unverified",operation=op,value=v)
+            return {"device_id":d["id"],"status":"accepted_unverified","message":"Read-back failed; cannot confirm physical result. Do not retry automatically."}
         a=after.get("attributes",{});state=after.get("state")
         if op=="power":matched=state==("on" if v else "off")
         elif op=="brightness":matched=state=="on" and type(a.get("brightness")) is int and abs(a["brightness"]-round(v*255/100))<=2
@@ -556,6 +683,7 @@ class Gateway:
         elif op=="vacuum_pause":matched=state=="paused"
         elif op=="vacuum_dock":matched=state in {"returning","docked"}
         else:matched=state=="cool" and a.get("temperature")==v
+        self.record(d,"control","state_matches" if matched else "accepted_unverified",operation=op,value=v)
         logging.info("control_result device=%s verified=%s",d["id"],matched)
         return {"device_id":d["id"],"status":"state_matches" if matched else "accepted_unverified","reported_state":after,
                 "note":"Reported integration state, not independent physical verification. Do not auto-retry."}
@@ -697,8 +825,8 @@ def init(p):
     for name in ["read.token","control.token"]: write_new(p/name,secrets.token_urlsafe(40))
     config={"backend":"demo","allow_writes":False,"dashboard_enabled":True,"read_token_file":"read.token","control_token_file":"control.token",
             "allowed_hosts":["127.0.0.1:9271","localhost:9271"],"allowed_origins":["http://127.0.0.1:9271","http://localhost:9271"],
-            "scenes":[],"devices":[{"id":"living_room_light","name":"客厅灯（模拟）","room":"客厅","kind":"light","allowed_ops":["power","brightness"]},
-                       {"id":"room_temperature","name":"室温（模拟）","room":"客厅","kind":"sensor","allowed_ops":[]}]}
+            "history_enabled":True,"history_limit":256,"scenes":[],"devices":[{"id":"living_room_light","record_history":True,"name":"客厅灯（模拟）","room":"客厅","kind":"light","allowed_ops":["power","brightness"]},
+                       {"id":"room_temperature","record_history":True,"name":"室温（模拟）","room":"客厅","kind":"sensor","allowed_ops":[]}]}
     write_new(p/"config.json",json.dumps(config,ensure_ascii=False,indent=2))
     print("✅ Demo ready; read-only by default. Tokens saved locally, not printed.")
 

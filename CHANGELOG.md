@@ -1,5 +1,12 @@
 # 📝 Changelog
 
+## 0.7.0
+- Read-only authentication/directory diagnostics, official HA model/firmware profiles and exact-room paginated overview.
+- Opt-in globally bounded in-memory observation and control result journal, per-device owner approval, no persistent writes or background monitoring.
+- Terminal commands auth/room/profile/history and MCP/stdio read tools; filter malformed/nested/nonfinite HA attributes and private metadata.
+- Document Xiaomi account OAuth vs gateway credentials and official licensing constraints.
+- Non-actuating control-role MCP preflight, actual SDK end-to-end simulated actions/scenes and private Tailscale/Muse Code setup example.
+
 ## 0.6.0
 - Mi Home-only terminal `mhome.py`: interactive read menu, room/device lookup, state, compatibility, scenes, JSON and foreground-only confirmed manual controls.
 - Official Xiaomi Home integration provenance must be verified before reading; recheck membership and reviewed HA device registry binding before writes. Unbound legacy HA entries are read-only; other HA integrations are rejected.

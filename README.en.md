@@ -1,4 +1,4 @@
-# 🏠 MHomeBento 0.6.0 · Mi Home Terminal / MCP
+# 🏠 MHomeBento 0.7.0 · Mi Home Terminal / MCP
 
 [简体中文](README.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
 
@@ -11,7 +11,22 @@ MHomeBento is an independent, experimental lightweight **Mi Home terminal and ow
 | MIoT LAN (legacy experimental, opt-in) | Optional python-miio, compatible local devices only, exact model and reviewed power/property mapping |
 | Community Mi Home cloud (legacy experimental, opt-in) | Python 3.11+ and separately installed mijia-mcp 0.1.0; strictly read-only, owner-authorized upstream only; not an official Xiaomi API |
 
-## 🆕 v0.6: Mi Home-only terminal
+## ⭐ v0.7: everyday Mi Home workflows
+
+```sh
+python3 mhome.py auth
+python3 mhome.py room Living
+python3 mhome.py profile living_room_light
+python3 mhome.py history living_room_light --limit 10
+```
+
+Authentication diagnostics report MCP credential acceptance and official Xiaomi Home directory accessibility, not a verified Xiaomi OAuth token or appliance connectivity. The owner authorizes Xiaomi Home through the official HA integration browser OAuth flow. MHomeBento does not implement an independent Xiaomi login, reuse integration client IDs or call proprietary cloud APIs. The [upstream license](https://github.com/XiaoMi/ha_xiaomi_home/blob/main/LICENSE.md) restricts use beyond its HA integration; independent authorization needs a legitimate supported route. Gateway credentials are separate read/control token files.
+
+Device profiles report available HA registry manufacturer/model/software/hardware metadata for enrolled devices and current capabilities without serial or raw device identifiers. Room overviews include enrolled type counts and a bounded current page, never treating a page as whole-home availability.
+
+Recent history is a bounded in-memory journal of on-demand observations and attempted actions, not full Mi Home cloud history or a background poller. For real homes it is off by default. To enable, locally set top-level `history_enabled: true`, optional `history_limit` (16–1024, default 256), and explicitly set `record_history: true` per approved, registry-bound Xiaomi Home device. The demo enables simulated history. Reads only return recent selected device records (max 50), identity is rechecked and changed bindings fail closed. UTC receive times, limited status or numeric values with reported units, and command outcomes; no raw serials, credentials, database or flash writes. Restart clears history. No automation/actuation follows from a history entry.
+
+## v0.6: Mi Home-only terminal
 
 The official Xiaomi Home integration in HA is the supported route. Only its integration members can be read or controlled; the gateway rechecks membership and a reviewed HA device-registry ID before any write. Previously configured HA entities without a binding remain read-only after membership verification. Re-discover locally and review identity before filling `ha_device_id`; no automatic binding changes. Other HA integrations are out of scope. The two historical experimental Mi Home adapters require explicit `experimental_mi_home: true`, are not official, and are not accepted by manual terminal control. No non-Mi Home protocols, generic backend expansion, unofficial OAuth impersonation, or copy of the restricted [Miloco SDK](https://github.com/XiaoMi/xiaomi-miloco).
 
@@ -84,6 +99,17 @@ A fresh directory is required. No credentials are copied and no running service 
 - Separate read and control credentials. Writes off by default. Per-device operation lists, state/range checks and explicit command intention are enforced. Curated light/fan scenes preview then consume a single-use ticket; partial failure stops, no automatic rollback or retry. No locks, security cameras, generic power switches, heaters or raw commands.
 - The explicitly enabled legacy community cloud adapter is read-only even if a caller requests writing. Use Xiaomi's official HA integration where possible. Cloud credentials are managed by the separate upstream process; not exposed as MCP tools.
 - The web dashboard is read-only: no persistent token storage, no external assets, no controls.
+
+## Muse over private Tailscale
+
+Use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve), with reviewed exact Host allowlist and only approved nodes. Never enable public Funnel or WAN forwarding. Check from the actual AI runtime, not merely the phone or router. A local Muse Code runtime on a joined host can use the [official streamable_http configuration](https://dev.meta.ai/docs/muse-code/extending) and [example](examples/muse-code.json) with secure environment substitution. Consumer Muse custom connectors use their secure credential store; its separate cloud VM may not reach your Tailnet. Do not expose the household endpoint to solve connectivity.
+
+```sh
+python3 mcp_client.py check --url https://router.example.invalid/mcp --token-file /path/to/read.token
+python3 mcp_client.py check --url https://router.example.invalid/mcp --token-file /path/to/control.token --expect-control --device living_room_light
+```
+
+The second command explicitly checks a control credential, advertised write tool catalog and selected current capability without dispatching a device command. The stdio bridge still rejects control credentials. Keep Muse's approval controls, and test in demo before any owner-approved physical action. Actual SDK integration covers every currently supported demo operation and curated scene, but is not a real Muse or appliance integration claim.
 
 ## Testing
 ```sh
