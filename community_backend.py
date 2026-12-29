@@ -217,7 +217,7 @@ class MijiaProvider:
         except Exception:
             raise BridgeError("Create owner-only provider directory/auth.json using local upstream sign-in") from None
 
-    def call(self, name, args):
+    def _validate_call(self, name, args):
         if name not in TOOLS or not isinstance(args, dict) or set(args) != TOOLS[name]:
             raise BridgeError("Community provider tool or arguments not allowed")
         if name == "list_devices" and args["home_id"] != self.home:
@@ -229,6 +229,8 @@ class MijiaProvider:
             if (not isinstance(did, str) or not DID.fullmatch(did) or not isinstance(props, list)
                     or not props or len(props)>10 or any(not isinstance(p, str) or not any(p in v for v in PROPS.values()) for p in props)):
                 raise BridgeError("Invalid provider property request")
+    def call(self, name, args):
+        self._validate_call(name, args)
         with self._lock:
             self._private()
             try:
@@ -238,21 +240,48 @@ class MijiaProvider:
             except Exception:
                 raise BridgeError("Community provider unavailable; check private local authorization") from None
 
-    async def _call(self, name, args):
+    async def _session_steps(self, steps, timeout):
+        """One bounded, isolated subprocess per logical read transaction.
+        
+        The generator chooses the next allowed call only after validating its
+        previous result. Never share sessions between clients/homes or cache
+        device membership, online state, values, authorization or credentials.
+        """
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
         import anyio
         params = StdioServerParameters(command=str(self.exe), args=["mcp", "-p", str(self.auth.absolute())],
                                        cwd=str(self.state.absolute()), env={"MIJIA_LOG_LEVEL":"ERROR"})
-        with open(os.devnull, "w") as err, anyio.fail_after(30):
-            async with stdio_client(params, errlog=err) as (read, write):
-                async with ClientSession(read, write) as session:
-                    await session.initialize()
-                    listed = await session.list_tools()
-                    tool = next((t for t in listed.tools if t.name == name), None)
-                    if tool is None or not set(args) <= set(tool.inputSchema.get("properties", {})):
-                        raise BridgeError("Expected provider tool contract changed")
-                    return decode_json_result(await session.call_tool(name, args))
+        try:
+            with open(os.devnull, "w") as err, anyio.fail_after(timeout):
+                async with stdio_client(params, errlog=err) as (read, write):
+                    async with ClientSession(read, write) as session:
+                        await session.initialize()
+                        listed = await session.list_tools()
+                        result = None
+                        while True:
+                            try:
+                                name, args = steps.send(result)
+                            except StopIteration as done:
+                                return done.value
+                            self._validate_call(name, args)
+                            self._private()
+                            matches = [t for t in listed.tools if t.name == name]
+                            if len(matches) != 1 or not set(args) <= set(matches[0].inputSchema.get("properties", {})):
+                                raise BridgeError("Expected provider tool contract changed")
+                            result = decode_json_result(await session.call_tool(name, args))
+        finally:
+            steps.close()
+
+    async def _call(self, name, args):
+        def one():
+            return (yield name, args)
+        return await self._session_steps(one(),30)
+
+    def _read_transaction(self, d):
+        # HTTP read-link timeout is 50 seconds. Use a bounded provider session
+        # below that limit and do not retry on failed/ambiguous reads.
+        return asyncio.run(self._session_steps(self._read_steps(d), 42))
 
     def owner_homes(self):
         """Local setup only; never publish through an MCP/API endpoint."""
@@ -287,76 +316,86 @@ class MijiaProvider:
     def read(self, d):
         check_identity(d)
         with self._lock:
-            # Revalidate live enrollment before each read. No fuzzy name lookups.
-            rows = candidate_rows(self.call("list_devices", {"home_id":self.home}), self.home)
-            matched = next((x for x in rows if x["community_did"] == d["community_did"]), None)
-            if not matched or any(matched[k] != d[k] for k in ("model","spec_type","category","kind")):
-                raise BridgeError("Community provider device no longer matches exact enrollment")
-            if not matched["_online"]:
-                return {"state":"unavailable","attributes":{}}
-            spec = self.call("get_device_spec", {"spec_type":d["spec_type"]})
-            if not isinstance(spec, dict) or spec.get("spec_type") != d["spec_type"] or not isinstance(spec.get("properties"), list):
-                raise BridgeError("Provider specification identity not verified")
-            entries = spec["properties"]
-            verified = {}
-            failures = Counter()
-            public_fetch_failed = False
-            for key in PROPS[d["kind"]]:
-                # The provider flattens services, and suffixes duplicate property names.
-                # Refuse even a single exact match if a suffixed sibling exists.
-                related = [p for p in entries if isinstance(p,dict) and isinstance(p.get("name"),str)
-                           and (p["name"] == key or p["name"].startswith(key+"_") or p["name"].startswith(key+"-"))]
-                if len(related) != 1 or related[0]["name"] != key:
-                    failures["missing_or_ambiguous_property"] += 1
-                    continue
-                prop = related[0]
-                if prop.get("rw") not in ("r","rw") or not isinstance(prop.get("method"),dict):
-                    continue
-                method = prop["method"]
-                if any(type(method.get(k)) is not int or method[k] <= 0 for k in ("siid","piid")):
-                    continue
-                if key == "on" and prop.get("type") == "bool":
-                    verified[key] = prop
-                # v5.0.0 omits units in flattened specs. Never infer them from
-                # the name: match explicit metadata or the exact public tuple.
-                elif key in METRICS and prop.get("type") in ("int","uint","float"):
-                    bounds=prop.get("range")
-                    unit = prop.get("unit")
-                    if unit is None and not public_fetch_failed:
-                        try:
-                            unit = public_numeric_metadata(d["spec_type"], prop, key)
-                        except (OSError, ValueError, TypeError, KeyError, AttributeError):
-                            unit = None
-                            public_fetch_failed = True
-                    if (isinstance(unit,str) and unit in METRIC_UNITS.get(key,set()) and isinstance(bounds,list) and len(bounds) == 3
-                        and all(type(b) in (int,float) and math.isfinite(b) for b in bounds) and bounds[0] <= bounds[1] and bounds[2] > 0):
-                        verified[key] = prop
-                    else:
-                        failures["unverified_numeric_metadata"] += 1
-            if not verified:
-                return {"state":"unknown","attributes":{},"source":"community_provider_read_only",
-                        "read_diagnostics":{"reason":"no_verified_property","counts":dict(failures)}}
-            props = self.call("get_device_properties", {"did":d["community_did"], "prop_names":list(verified)})
-            if not isinstance(props, dict):
-                raise BridgeError("Unexpected provider properties")
-            power = props.get("on") if "on" in verified else None
-            state = ("on" if power else "off") if type(power) is bool else "unknown"
-            attributes = {}
-            for key, prop in verified.items():
-                v = props.get(key)
-                if key in METRICS and type(v) in (int,float):
+            self._private()
+            try:
+                return self._read_transaction(d)
+            except BridgeError:
+                raise
+            except Exception:
+                raise BridgeError("Community provider unavailable; check local authorization") from None
+
+    def _read_steps(self, d):
+        # Revalidate live enrollment before each read. No fuzzy name lookups.
+        rows = candidate_rows((yield "list_devices", {"home_id":self.home}), self.home)
+        matched = next((x for x in rows if x["community_did"] == d["community_did"]), None)
+        if not matched or any(matched[k] != d[k] for k in ("model","spec_type","category","kind")):
+            raise BridgeError("Community provider device no longer matches exact enrollment")
+        if not matched["_online"]:
+            return {"state":"unavailable","attributes":{}}
+        spec = (yield "get_device_spec", {"spec_type":d["spec_type"]})
+        if not isinstance(spec, dict) or spec.get("spec_type") != d["spec_type"] or not isinstance(spec.get("properties"), list):
+            raise BridgeError("Provider specification identity not verified")
+        entries = spec["properties"]
+        verified = {}
+        failures = Counter()
+        public_fetch_failed = False
+        for key in PROPS[d["kind"]]:
+            # The provider flattens services, and suffixes duplicate property names.
+            # Refuse even a single exact match if a suffixed sibling exists.
+            related = [p for p in entries if isinstance(p,dict) and isinstance(p.get("name"),str)
+                       and (p["name"] == key or p["name"].startswith(key+"_") or p["name"].startswith(key+"-"))]
+            if len(related) != 1 or related[0]["name"] != key:
+                failures["missing_or_ambiguous_property"] += 1
+                continue
+            prop = related[0]
+            if prop.get("rw") not in ("r","rw") or not isinstance(prop.get("method"),dict):
+                continue
+            method = prop["method"]
+            if any(type(method.get(k)) is not int or method[k] <= 0 for k in ("siid","piid")):
+                continue
+            if key == "on" and prop.get("type") == "bool":
+                verified[key] = prop
+            # v5.0.0 omits units in flattened specs. Never infer them from
+            # the name: match explicit metadata or the exact public tuple.
+            elif key in METRICS and prop.get("type") in ("int","uint","float"):
+                bounds=prop.get("range")
+                unit = prop.get("unit")
+                if unit is None and not public_fetch_failed:
                     try:
-                        if math.isfinite(v) and prop["range"][0] <= v <= prop["range"][1]:
-                            attributes[METRICS[key]] = v
-                    except OverflowError:
-                        pass
-            # A verified numeric observation is a reported measurement, not a
-            # power state. Never convert it to on/off.
-            if state == "unknown" and attributes:
-                state = "measurement"
-            return {"state":state, "attributes":attributes, "source":"community_provider_read_only",
-                    "read_diagnostics":{"reason":"reported" if state != "unknown" else "no_valid_value",
-                                        "counts":dict(failures)}}
+                        unit = public_numeric_metadata(d["spec_type"], prop, key)
+                    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                        unit = None
+                        public_fetch_failed = True
+                if (isinstance(unit,str) and unit in METRIC_UNITS.get(key,set()) and isinstance(bounds,list) and len(bounds) == 3
+                    and all(type(b) in (int,float) and math.isfinite(b) for b in bounds) and bounds[0] <= bounds[1] and bounds[2] > 0):
+                    verified[key] = prop
+                else:
+                    failures["unverified_numeric_metadata"] += 1
+        if not verified:
+            return {"state":"unknown","attributes":{},"source":"community_provider_read_only",
+                    "read_diagnostics":{"reason":"no_verified_property","counts":dict(failures)}}
+        props = (yield "get_device_properties", {"did":d["community_did"], "prop_names":list(verified)})
+        if not isinstance(props, dict):
+            raise BridgeError("Unexpected provider properties")
+        power = props.get("on") if "on" in verified else None
+        state = ("on" if power else "off") if type(power) is bool else "unknown"
+        attributes = {}
+        for key, prop in verified.items():
+            v = props.get(key)
+            if key in METRICS and type(v) in (int,float):
+                try:
+                    if math.isfinite(v) and prop["range"][0] <= v <= prop["range"][1]:
+                        attributes[METRICS[key]] = v
+                except OverflowError:
+                    pass
+        # A verified numeric observation is a reported measurement, not a
+        # power state. Never convert it to on/off.
+        if state == "unknown" and attributes:
+            state = "measurement"
+        return {"state":state, "attributes":attributes, "source":"community_provider_read_only",
+                "read_diagnostics":{"reason":"reported" if state != "unknown" else "no_valid_value",
+                                    "counts":dict(failures)}}
+
 
     def set(self, d, op, value):
         raise BridgeError("Community provider does not verify ownership; writes disabled")

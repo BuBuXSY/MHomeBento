@@ -1,0 +1,225 @@
+"""Startup plan format and guarded listener acceptance tests; never install services."""
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import plistlib
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch, MagicMock
+import xml.etree.ElementTree as ET
+
+import mhomebento as h
+from private_files import verify_private, private_directory, write_private_new
+import startup as s
+
+ENTRY = str(Path(s.__file__).resolve())
+FIXTURE_SID = "S-1-5-21-123456789-123456789-123456789-1001"
+
+class StartupTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root=Path(self.temp.name).resolve()/"private test"
+        h.init(self.root)
+        self.config=self.root/"config.json"
+        self.native=s.host_platform()
+        if self.native not in s.PLATFORMS:self.skipTest("native plan platform unavailable")
+
+    def call(self, *args):
+        return subprocess.run([sys.executable, ENTRY, *map(str,args)],
+                              capture_output=True, text=True, encoding="utf-8", timeout=30)
+
+    def preview(self, **kwargs):
+        return s.plan(self.config,9271,**kwargs)
+
+    def edit(self, **values):
+        c=json.loads(self.config.read_text(encoding="utf-8"))
+        c.update(values)
+        self.config.write_text(json.dumps(c,ensure_ascii=False),encoding="utf-8")
+
+    def test_private_preview_and_exclusive_output(self):
+        # Generation must not construct a Gateway or run any service supervisor.
+        # Windows SID and ACL metadata checks are native and are not service calls.
+        old=self.config.read_bytes()
+        with patch.object(h,"Gateway",side_effect=AssertionError("no backend calls")):
+            report=self.preview(instance="home-a")
+            self.assertFalse(report["template_written"])
+            self.assertTrue(report["manual_activation_required"])
+            self.assertFalse(report["service_started"])
+            self.assertFalse(report["service_installed"])
+            self.assertEqual(report["loopback"],"127.0.0.1:9271")
+            destination=self.root/report["filename"]
+            self.assertFalse(destination.exists())
+            r=self.preview(instance="home-a",output=destination)
+            self.assertTrue(r["template_written"])
+            self.assertTrue(destination.is_file())
+            verify_private(destination)
+            template=destination.read_text(encoding="utf-8")
+            secret=(self.root/"read.token").read_text(encoding="utf-8").strip()
+            self.assertNotIn(secret,template)
+            self.assertNotIn((self.root/"control.token").read_text(encoding="utf-8").strip(),template)
+            self.assertIn(hashlib.sha256(old).hexdigest(),template)
+            before=destination.read_bytes()
+            with self.assertRaises(s.StartupError):
+                self.preview(instance="home-a",output=destination)
+            self.assertEqual(destination.read_bytes(),before)
+        self.assertEqual(self.config.read_bytes(),old)
+
+    def test_cli_plan_review_and_invalid(self):
+        result=self.call("plan","--config",self.config,"--port","9271")
+        self.assertEqual(result.returncode,0,result.stderr)
+        plan=json.loads(result.stdout)
+        self.assertFalse(plan["template_written"])
+        self.assertFalse((self.root/plan["filename"]).exists())
+        result=self.call("plan","--config",self.config,"--port","9272")
+        self.assertNotEqual(result.returncode,0)
+        self.assertFalse((self.root/plan["filename"]).exists())
+        # A foreign Host or a remote Origin cannot be installed silently.
+        for hosts,origins in (
+            (["127.0.0.1:9271","*"],[]),
+            (["127.0.0.1:9271"],["https://remote.example"]),
+            (["127.0.0.1:9271","127.0.0.1:9271"],[]),
+            (["localhost:9271"],[]),
+        ):
+            self.edit(allowed_hosts=hosts,allowed_origins=origins)
+            with self.assertRaises(s.StartupError):
+                self.preview()
+
+    def test_write_grants_and_port_refused(self):
+        self.edit(allow_writes=True)
+        with self.assertRaises(s.StartupError):self.preview()
+        self.edit(allow_writes=False,clients=[{"devices":{"living_room_light":["power"]},"token_file":"noop"}])
+        with self.assertRaises(s.StartupError):self.preview()
+        self.edit(clients=[])
+        for port in (0, 22, 65536):
+            with self.assertRaises(s.StartupError):s.plan(self.config,port)
+
+    def test_refuses_output_outside_private_directory_and_unsafe_name(self):
+        with self.assertRaises(s.StartupError):
+            self.preview(output=self.root.parent/"local.mhomebento.home-9271.plist")
+        with self.assertRaises(s.StartupError):
+            self.preview(instance="other\n[Service]")
+        self.assertFalse((self.root.parent/"local.mhomebento.home-9271.plist").exists())
+
+    @unittest.skipIf(os.name=="nt","POSIX link and private mode test")
+    def test_refuses_link_or_broad_config_and_hardlink(self):
+        symlink=self.root/"linked.json";symlink.symlink_to(self.config)
+        with self.assertRaises(s.StartupError):s.plan(symlink,9271)
+        self.config.chmod(0o644)
+        with self.assertRaises(Exception): self.preview()
+        self.config.chmod(0o600)
+        hard=self.root/"hard.json";os.link(self.config,hard)
+        with self.assertRaises(s.MaintenanceError):self.preview()
+
+    def test_hash_change_refused_before_gateway_construction(self):
+        digest=hashlib.sha256(self.config.read_bytes()).hexdigest()
+        self.edit(dashboard_enabled=False)
+        with patch.object(h,"Gateway",side_effect=AssertionError("no backend allowed")):
+            with self.assertRaisesRegex(s.StartupError,"changed"):
+                s.run(self.config,9271,digest)
+
+    def test_community_metadata_does_not_read_auth_or_invoke_provider(self):
+        state=self.root/"provider";private_directory(state)
+        # A real owner-installed provider is required at activation. Preview
+        # checks only metadata; deliberately invalid token contents are safe.
+        write_private_new(state/"auth.json","not real credentials")
+        provider=self.root/("mijiaAPI.exe" if os.name=="nt" else "mijiaAPI")
+        provider.write_text("must not execute",encoding="utf-8")
+        provider.chmod(0o700)
+        self.edit(backend="community_cloud",experimental_mi_home=True,
+                  community_executable=str(provider), community_state_dir=str(state),
+                  community_home_id="test-home",devices=[])
+        with patch.object(h,"Gateway",side_effect=AssertionError("no provider calls")):
+            # Config hash stays unchanged if upstream refreshes auth.
+            _,_,first=s.check_config(self.config,9271)
+            (state/"auth.json").write_text("refreshed (synthetic)",encoding="utf-8")
+            _,_,second=s.check_config(self.config,9271)
+            self.assertEqual(first,second)
+            self.assertTrue(self.preview()["read_only"])
+
+    def test_cross_platform_renderers(self):
+        # Parse actual serializations, not shell text or service installation.
+        argv=["/opt/venv/python","-B","/opt/mhome/startup.py","run",
+              "--config","/tmp/private test/config.json","--port","9271",
+              "--config-sha256","0"*64]
+        name="local.mhomebento.home-9271"
+        plist=plistlib.loads(s.launchd_plist(name,argv).encode())
+        self.assertEqual(plist["ProgramArguments"],argv)
+        self.assertTrue(plist["RunAtLoad"])
+        self.assertEqual(plist["KeepAlive"],{"SuccessfulExit":False})
+        self.assertNotIn("UserName",plist)
+        unit=s.systemd_user_unit(name,argv)
+        self.assertIn('ExecStart="/opt/venv/python" "-B"',unit)
+        self.assertIn('"/tmp/private test/config.json"',unit)
+        self.assertIn("NoNewPrivileges=yes",unit)
+        self.assertNotIn("User=root",unit)
+        self.assertNotIn("sudo",unit)
+        root=ET.fromstring(s.windows_task_xml(name,argv,FIXTURE_SID))
+        namespace={"t":s.NS}
+        self.assertEqual(root.findtext(".//t:LogonTrigger/t:UserId",namespaces=namespace),FIXTURE_SID)
+        self.assertEqual(root.findtext(".//t:Principal/t:LogonType",namespaces=namespace),"InteractiveToken")
+        self.assertEqual(root.findtext(".//t:Principal/t:RunLevel",namespaces=namespace),"LeastPrivilege")
+        self.assertEqual(root.findtext(".//t:Exec/t:Command",namespaces=namespace),argv[0])
+        self.assertIn('"/tmp/private test/config.json"',root.findtext(".//t:Arguments",namespaces=namespace))
+        self.assertEqual(root.findtext(".//t:ExecutionTimeLimit",namespaces=namespace),"PT0S")
+
+    def test_openwrt_foreground_only(self):
+        with patch.object(s,"host_platform",return_value="openwrt"):
+            with self.assertRaisesRegex(s.StartupError,"foreground"):
+                s.choose_platform("auto")
+            with self.assertRaises(s.StartupError):
+                self.preview()
+
+    def test_guarded_runtime_actual_readonly_mcp(self):
+        # Start only a disposable loopback demo test child, not an OS service.
+        listener=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1",0));port=listener.getsockname()[1];listener.close()
+        self.edit(allowed_hosts=[f"127.0.0.1:{port}"],allowed_origins=[])
+        digest=hashlib.sha256(self.config.read_bytes()).hexdigest()
+        process=subprocess.Popen([sys.executable, ENTRY,"run","--config",str(self.config),
+                                  "--port",str(port),"--config-sha256",digest],
+                                 stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        try:
+            deadline=time.monotonic()+15
+            while time.monotonic()<deadline:
+                try:
+                    with socket.create_connection(("127.0.0.1",port),timeout=.2):break
+                except OSError:
+                    if process.poll() is not None:
+                        self.fail("Guarded demo listener failed")
+                    time.sleep(.1)
+            else:self.fail("Guarded demo listener did not start")
+            def rpc(headers,method,params=None):
+                conn=http.client.HTTPConnection("127.0.0.1",port,timeout=3)
+                try:
+                    conn.request("POST","/mcp",json.dumps(
+                        {"jsonrpc":"2.0","id":1,"method":method,"params":params or {}}),
+                        {"Content-Type":"application/json",**headers})
+                    res=conn.getresponse()
+                    raw=res.read()
+                    return res.status,json.loads(raw) if raw else None
+                finally:conn.close()
+            self.assertEqual(rpc({},"tools/list")[0],401)
+            token=(self.root/"read.token").read_text(encoding="utf-8").strip()
+            code, body=rpc({"Authorization":"Bearer "+token},"tools/list")
+            self.assertEqual(code,200)
+            self.assertNotIn("set_device",{t["name"] for t in body["result"]["tools"]})
+            self.assertTrue(all(t["annotations"]["readOnlyHint"] for t in body["result"]["tools"]))
+            code,body=rpc({"Authorization":"Bearer "+token},"tools/call",{"name":"get_gateway_info","arguments":{}})
+            self.assertEqual(code,200)
+            data=json.loads(body["result"]["content"][0]["text"])
+            self.assertEqual(data["mode"],"read_only")
+            control=(self.root/"control.token").read_text(encoding="utf-8").strip()
+            self.assertEqual(rpc({"Authorization":"Bearer "+control},"tools/list")[0],401)
+        finally:
+            process.terminate()
+            try:process.communicate(timeout=5)
+            except subprocess.TimeoutExpired:process.kill();process.communicate()
+
+if __name__=="__main__":unittest.main()

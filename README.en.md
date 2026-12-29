@@ -202,3 +202,5 @@ MCP SDK handshake, mocked HA and MIoT transports, mocked cloud upstream, authent
 Original MHomeBento source: MIT. Optional separately installed third-party programs retain their respective licenses; see upstream links in the Chinese README.
 
 🐾 **Pilot diagnostics:** use wizard `--port 9272` for a second household's exact loopback Host/Origin; coverage groups unsupported categories and models; audit reports read-only diagnostic reasons. See [community onboarding](COMMUNITY_CLOUD.md).
+
+⚙️ [Native startup templates](STARTUP.md): owner-reviewed user-level configuration for macOS, Linux and Windows; no automatic activation or elevated service. OpenWrt retains unprivileged foreground setup.
