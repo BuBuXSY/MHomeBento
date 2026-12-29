@@ -176,6 +176,15 @@ class StartupTests(unittest.TestCase):
             with self.assertRaises(s.StartupError):
                 self.preview()
 
+    def test_numeric_loopback_bind_never_resolves_hostname(self):
+        with patch("socket.getfqdn",side_effect=AssertionError("must not resolve hostname")):
+            with s.LoopbackHTTPServer(("127.0.0.1",0),h.Handler) as server:
+                self.assertEqual(server.server_name,"127.0.0.1")
+                self.assertGreater(server.server_port,0)
+                self.assertEqual(server.server_port,server.server_address[1])
+            with self.assertRaises(s.StartupError):
+                s.LoopbackHTTPServer(("0.0.0.0",0),h.Handler)
+
     def test_guarded_runtime_actual_readonly_mcp(self):
         # Start only a disposable loopback demo test child, not an OS service.
         listener=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
@@ -186,15 +195,15 @@ class StartupTests(unittest.TestCase):
                                   "--port",str(port),"--config-sha256",digest],
                                  stdout=subprocess.PIPE,stderr=subprocess.PIPE)
         try:
-            deadline=time.monotonic()+15
+            deadline=time.monotonic()+45
             while time.monotonic()<deadline:
                 try:
                     with socket.create_connection(("127.0.0.1",port),timeout=.2):break
                 except OSError:
                     if process.poll() is not None:
-                        self.fail("Guarded demo listener failed")
+                        self.fail(f"Guarded demo listener exited with code {process.returncode}")
                     time.sleep(.1)
-            else:self.fail("Guarded demo listener did not start")
+            else:self.fail("Guarded demo listener did not start within 45 seconds")
             def rpc(headers,method,params=None):
                 conn=http.client.HTTPConnection("127.0.0.1",port,timeout=3)
                 try:

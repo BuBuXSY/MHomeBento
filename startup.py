@@ -12,6 +12,8 @@ import json
 import logging
 import os
 from pathlib import Path
+from http.server import HTTPServer
+from socketserver import TCPServer
 import plistlib
 import re
 import stat
@@ -280,13 +282,24 @@ def plan(config, port, instance=None, platform="auto", output=None):
             "configuration_hash_locked": True,
             "note": "User session/login startup only. Recheck and regenerate a new template after configuration changes."}
 
+class LoopbackHTTPServer(HTTPServer):
+    """A numeric loopback listener must not depend on hostname resolution."""
+    def server_bind(self):
+        # HTTPServer.server_bind calls socket.getfqdn(), which can stall in
+        # DNS/mDNS on macOS and during early user-session startup. The address
+        # is already explicitly numeric loopback, so no lookup is needed.
+        if self.server_address[0] != "127.0.0.1":
+            raise StartupError("Guarded startup requires numeric IPv4 loopback")
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
 def run(config, port, expected):
     p, c, digest = check_config(config, port)
     if not isinstance(expected, str) or not HASH.fullmatch(expected) or digest != expected:
         raise StartupError("Reviewed configuration changed; regenerate the startup plan")
     # Pass this exact checked snapshot to Gateway rather than reopening config.
     # No service-manager commands, no cloud login, no physical device actions.
-    from mhomebento import Gateway, Handler, Rejected, HTTPServer
+    from mhomebento import Gateway, Handler, Rejected
     try:
         gateway = Gateway(c, p.parent)
     except Rejected:
@@ -294,7 +307,7 @@ def run(config, port, expected):
     # Independent runtime defense, even if a future Gateway changes its default.
     if gateway.write_enabled is not False or gateway.control_token is not None:
         raise StartupError("Gateway refused: startup must remain strictly read-only")
-    with HTTPServer(("127.0.0.1", port), Handler) as server:
+    with LoopbackHTTPServer(("127.0.0.1", port), Handler) as server:
         server.gateway = gateway
         logging.info("MHomeBento read-only startup listener active on loopback")
         server.serve_forever()
