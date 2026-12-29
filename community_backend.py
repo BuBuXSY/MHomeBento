@@ -494,8 +494,23 @@ class MijiaProvider:
             # against the entire public channel map; never request other props.
             props=yield "get_device_properties", {"did":d["community_did"],"prop_names":sorted(channel_map)}
             if not isinstance(props,dict):raise BridgeError("Unexpected channel properties")
-            channels={f"{sid}:{pid}":props.get(alias) if type(props.get(alias)) is bool else None
-                      for alias,(sid,pid) in channel_map.items()}
+            channels={}
+            for alias,(sid,pid) in channel_map.items():
+                # The pinned provider may omit a property, return null, or
+                # return its documented read-failure marker plus private detail.
+                # Classify only; never expose the string, IDs or error payload.
+                v=props.get(alias)
+                if type(v) is bool:
+                    failures["valid_channel_value"]+=1
+                elif alias not in props:
+                    failures["missing_channel_value"]+=1
+                elif v is None:
+                    failures["null_channel_value"]+=1
+                elif isinstance(v,str) and v.startswith("<读取失败: ") and v.endswith(">"):
+                    failures["provider_channel_read_error"]+=1
+                else:
+                    failures["invalid_channel_value"]+=1
+                channels[f"{sid}:{pid}"]=v if type(v) is bool else None
             complete=all(type(x) is bool for x in channels.values())
             return {"state":"measurement" if complete else "unknown",
                     "attributes":{"switch_channel_states":channels},"source":"community_provider_read_only",

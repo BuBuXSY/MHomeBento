@@ -208,3 +208,5 @@ Original MHomeBento source: MIT. Optional separately installed third-party progr
 - 📊 Expanded independent read-only directory candidates (switch/outlet, night-light, occupancy/contact/motion sensors, TV) and bounded audit stage timings; actual device support remains unverified. See [community guide](COMMUNITY_CLOUD.md).
 
 🧪 Independent community updates: exact public-spec per-channel switch reads, night-light battery/illuminance, private `audit --values` and optional owner-only two-device `audit --batch`. See [community guide](COMMUNITY_CLOUD.md). Cloud writes remain disabled; actual latency and physical values require owner verification.
+
+See [incremental verification](COMMUNITY_CLOUD.md#增量验收与故障定位--incremental-verification) and [safe restart](STARTUP.md#安全重启--safe-restart) for anonymous value diagnostics, full chunk timing coverage, and exclusive loopback startup.

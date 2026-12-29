@@ -9,11 +9,13 @@ import math
 import os
 import re
 import secrets
+import socket
 import sys
 import time
 from collections import deque
 from datetime import datetime, timezone, timedelta
 from http.server import HTTPServer, BaseHTTPRequestHandler
+from socketserver import TCPServer
 from pathlib import Path
 from urllib import request, parse, error
 from private_files import PrivateFileError, verify_private, private_directory, write_private_new
@@ -34,6 +36,19 @@ ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
 class Rejected(Exception):
     pass
+
+class LoopbackHTTPServer(HTTPServer):
+    """Numeric loopback only; never share a live listener or resolve DNS."""
+    allow_reuse_address = os.name != "nt"
+    allow_reuse_port = False
+
+    def server_bind(self):
+        if self.server_address[0] != "127.0.0.1":
+            raise Rejected("Numeric IPv4 loopback required")
+        if os.name == "nt" and hasattr(socket,"SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1)
+        TCPServer.server_bind(self)
+        self.server_name,self.server_port=self.server_address[:2]
 
 def secret_file(path):
     p=Path(path)
@@ -1197,9 +1212,15 @@ def main():
                 print(json.dumps({"private_directory_saved":True,"candidates":len(candidates),"review_required":True}))
             else:print(json.dumps(directory,ensure_ascii=False,indent=2))
             return
-        server=HTTPServer(("127.0.0.1",args.port),Handler); server.gateway=g
-        logging.info("MHomeBento %s loopback=%s backend=%s writes=%s",VERSION,args.port,g.kind,g.write_enabled)
-        server.serve_forever()
+        if not 1<=args.port<=65535:raise Rejected("Invalid listener port")
+        try:
+            server=LoopbackHTTPServer(("127.0.0.1",args.port),Handler)
+        except OSError:
+            raise Rejected("Unable to bind loopback port; confirm previous gateway has exited or choose an unused port. No process was stopped.") from None
+        with server:
+            server.gateway=g
+            logging.info("MHomeBento %s loopback=%s backend=%s writes=%s",VERSION,args.port,g.kind,g.write_enabled)
+            server.serve_forever()
     except (Rejected,ValueError,KeyError,TypeError,OSError) as e:
         sys.exit("❌ Configuration/start failed: "+(str(e) if isinstance(e,Rejected) else type(e).__name__))
     except KeyboardInterrupt: pass

@@ -185,6 +185,19 @@ class StartupTests(unittest.TestCase):
             with self.assertRaises(s.StartupError):
                 s.LoopbackHTTPServer(("0.0.0.0",0),h.Handler)
 
+    def test_live_listener_is_exclusive_and_clean_restart(self):
+        # Active listener must never be stolen, including by another gateway.
+        with h.LoopbackHTTPServer(("127.0.0.1",0),h.Handler) as first:
+            port=first.server_port
+            with self.assertRaises(OSError):
+                h.LoopbackHTTPServer(("127.0.0.1",port),h.Handler)
+            with self.assertRaises(OSError):
+                s.LoopbackHTTPServer(("127.0.0.1",port),h.Handler)
+        with h.LoopbackHTTPServer(("127.0.0.1",port),h.Handler) as restarted:
+            self.assertEqual(restarted.server_port,port)
+        with self.assertRaises(h.Rejected):
+            h.LoopbackHTTPServer(("0.0.0.0",0),h.Handler)
+
     def test_guarded_runtime_actual_readonly_mcp(self):
         # Start only a disposable loopback demo test child, not an OS service.
         listener=socket.socket(socket.AF_INET,socket.SOCK_STREAM)

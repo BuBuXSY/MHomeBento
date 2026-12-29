@@ -12,8 +12,7 @@ import json
 import logging
 import os
 from pathlib import Path
-from http.server import HTTPServer
-from socketserver import TCPServer
+from mhomebento import LoopbackHTTPServer as GatewayLoopbackHTTPServer, Rejected
 import plistlib
 import re
 import stat
@@ -282,16 +281,13 @@ def plan(config, port, instance=None, platform="auto", output=None):
             "configuration_hash_locked": True,
             "note": "User session/login startup only. Recheck and regenerate a new template after configuration changes."}
 
-class LoopbackHTTPServer(HTTPServer):
-    """A numeric loopback listener must not depend on hostname resolution."""
+class LoopbackHTTPServer(GatewayLoopbackHTTPServer):
+    """Use the same exclusive numeric loopback server as foreground serve."""
     def server_bind(self):
-        # HTTPServer.server_bind calls socket.getfqdn(), which can stall in
-        # DNS/mDNS on macOS and during early user-session startup. The address
-        # is already explicitly numeric loopback, so no lookup is needed.
-        if self.server_address[0] != "127.0.0.1":
-            raise StartupError("Guarded startup requires numeric IPv4 loopback")
-        TCPServer.server_bind(self)
-        self.server_name, self.server_port = self.server_address[:2]
+        try:
+            super().server_bind()
+        except Rejected as e:
+            raise StartupError(str(e)) from None
 
 def run(config, port, expected):
     p, c, digest = check_config(config, port)

@@ -96,6 +96,30 @@ class TerminalTests(unittest.TestCase):
         link.info["client_id"]="viewer"
         with self.assertRaises(LinkError):t.audit(link,batch=True)
 
+    def test_batch_five_devices_reports_each_chunk_without_double_counting(self):
+        link=MagicMock();link.info={"mode":"read_only","scope":"experimental_mi_home","backend":"community_cloud","client_id":"owner","devices":5}
+        rows=[{"id":f"d{i}","kind":"switch"} for i in range(5)]
+        states=[{"device":row,"state":"unknown","attributes":{},"read_diagnostics":{"reason":"no_valid_value",
+            "counts":{"provider_channel_read_error":2,"missing_channel_value":1,"raw":"SECRET"}}} for row in rows]
+        states[-1]["read_diagnostics"]["timing_ms"]={"session_ms":13,"total_ms":40}
+        first={"total":5,"devices":states[:2],"provider_batch_timing_ms":{"session_ms":11,"total_ms":60}}
+        second={"total":5,"devices":states[2:4],"provider_batch_timing_ms":{"session_ms":12,"total_ms":70}}
+        third={"total":5,"devices":states[4:]}
+        with unittest.mock.patch.object(t,"read_command",side_effect=[{"devices":rows},first,second,third]):
+            r=t.audit(link,limit=5,batch=True)
+        self.assertEqual(r["provider_batch_timing_aggregate"]["session_ms"],{"sum_ms":23,"samples":2})
+        self.assertEqual(r["provider_chunk_timing_aggregate"]["session_ms"],{"sum_ms":36,"samples":3})
+        self.assertEqual(r["provider_timing_aggregate"]["session_ms"],{"sum_ms":13,"samples":1})
+        self.assertEqual(r["provider_chunk_timing_coverage"],{"expected":3,"reported":3,"shared_expected":2,"shared_reported":2})
+        self.assertEqual([x["timing_source"] for x in r["batch_chunks"]],["shared_session","shared_session","single_device"])
+        self.assertEqual(r["devices"][0]["read_diagnostic_counts"],{"provider_channel_read_error":2,"missing_channel_value":1})
+        self.assertNotIn("SECRET",json.dumps(r))
+        with unittest.mock.patch.object(t,"read_command",side_effect=[{"devices":rows},first,dict(second,provider_batch_timing_ms={}),third]):
+            r=t.audit(link,limit=5,batch=True)
+        self.assertEqual(r["provider_chunk_timing_coverage"],{"expected":3,"reported":2,"shared_expected":2,"shared_reported":1})
+        self.assertEqual(r["batch_chunks"][1]["timing_source"],"missing")
+        self.assertEqual(r["counts"]["unknown"],5)
+
     def test_audit_standalone_not_a_verified_home(self):
         link=MagicMock()
         link.info={"mode":"read_only","scope":"awaiting_official_authorization","backend":"standalone"}
