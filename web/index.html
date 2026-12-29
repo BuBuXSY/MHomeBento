@@ -11,10 +11,11 @@
 </head>
 <body>
 <main>
-<header><p class="eyebrow">🏠 MHomeBento · v0.3</p><h1>你的家，一目了然</h1><p>家庭设备 · 房间 · 实时查询（只读）</p></header>
-<section class="panel"><h2>🔒 私密连接</h2><form id="login"><label for="token">只读令牌</label><div class="line"><input id="token" type="password" required autocomplete="off" placeholder="在本机安全输入 read.token"><button type="submit">连接</button></div></form><div class="line controls"><button id="refresh" disabled>🔄 刷新状态</button><button id="logout" disabled>退出</button><select id="rooms" disabled aria-label="按房间筛选"><option value="">全部房间</option></select></div><p id="status" role="status">令牌仅保留在当前页面内存，不存储、不上传外部服务。</p></section>
-<section class="summary" aria-label="统计"><article><span>设备数</span><strong id="count">—</strong></article><article><span>当前页</span><strong id="page">—</strong></article><article><span>范围</span><strong>只读</strong></article></section>
-<section><div class="line heading"><h2>🎛️ 设备</h2><button id="next" disabled>下一页 →</button></div><div id="devices" class="grid"></div></section>
+<header><p class="eyebrow">🏠 MHomeBento · v0.4</p><h1>你的家，一目了然</h1><p>家庭设备 · 房间 · 实时查询（只读）</p></header>
+<section class="panel"><h2>🔒 私密连接</h2><form id="login"><label for="token">只读令牌</label><div class="line"><input id="token" type="password" required autocomplete="off" placeholder="在本机安全输入 read.token"><button type="submit">连接</button></div></form><div class="line controls"><button id="refresh" disabled>🔄 刷新状态</button><button id="logout" disabled>退出</button><select id="rooms" disabled aria-label="按房间筛选"><option value="">全部房间</option></select><select id="kinds" disabled aria-label="按设备类型筛选"><option value="">全部类型</option></select></div><p id="status" role="status">令牌仅保留在当前页面内存，不存储、不上传外部服务。</p></section>
+<section class="summary" aria-label="统计"><article><span>设备数</span><strong id="count">—</strong></article><article><span>当前页</span><strong id="page">—</strong></article><article><span>后端 · 只读</span><strong id="backend">—</strong></article></section>
+<section class="panel"><h2>📡 当前页设备回执</h2><p id="health">未读取</p><small>仅统计当前显示页，不代表全屋在线率。</small></section>
+<section><div class="line heading"><h2>🎛️ 设备</h2><button id="prev" disabled>← 上一页</button><button id="next" disabled>下一页 →</button></div><div id="devices" class="grid"></div></section>
 <section class="panel"><h2>🎬 固定场景</h2><p>此页面只读取场景名称，不执行联动。</p><ul id="scenes"></ul></section>
 <footer>所有设备数据均来自已授权的后端回执，不代表独立物理验证。控制需另行授权 MCP 客户端。</footer>
 </main></body></html>
