@@ -116,6 +116,12 @@ def audit(link, offset=0, limit=5, room=None):
                 data.get("physical_verification") is not False):
                 raise LinkError("Unexpected compatibility response")
             result["status"] = data["read_status"]
+            diagnostic = data.get("read_diagnostics")
+            if isinstance(diagnostic,dict) and diagnostic.get("reason") in {"reported","no_verified_property","no_valid_value","unavailable_or_query_failed"}:
+                result["read_reason"] = diagnostic["reason"]
+                raw_counts=diagnostic.get("counts",{})
+                if isinstance(raw_counts,dict):
+                    result["read_diagnostic_counts"] = {k:v for k,v in raw_counts.items() if k in {"missing_or_ambiguous_property","unverified_numeric_metadata"} and type(v) is int and 0<=v<=10}
             for field in ("detected_operations", "currently_verified_operations"):
                 caps = data.get(field, {})
                 if not isinstance(caps, dict):

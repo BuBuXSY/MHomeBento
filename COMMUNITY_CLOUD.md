@@ -173,3 +173,11 @@ Follow `next_offset` until the selected room/home is covered. Review any nonzero
 exit or missing row, then check actual app parity. Neither command can attest to
 a physical change or mark 1.0.0 ready.
 
+
+### 双家庭端口及状态缺口诊断
+
+新家庭可在 `community_setup.py wizard` 或 `prepare` 中加 `--port 9272`，自动创建精确的 loopback Host/Origin 白名单；启动时也使用 `serve --port 9272`，客户端使用 `http://127.0.0.1:9272/mcp`。保留每家庭独立目录及令牌；旧配置不自动修改。异端口 SSH 转发不会自动放行，推荐同端口转发或所有者明确配置的 Tailscale HTTPS 地址。
+
+`coverage` 现在额外按公开型号及规格类别聚合未支持目录，不输出设备名、ID、房间、家庭地址或令牌。统计只是目录证据，不因此启用新设备类型或任何写功能。
+
+只读数值属性若上游扁平规格缺少单位，则通过固定公开 MIoT specification 的完整 URN、属性 SIID/PIID、格式及范围交叉验证；不匹配、歧义、规格不可用或读回值非法仍为 unknown。仅有数值回执标为 measurement（并非开关状态）。`audit` JSON 输出有限枚举的诊断原因，不能把未知状态当成断电。首次读取可能增加公开规格查询时间；公开规格本身按完整 URN 缓存，家电状态不缓存。

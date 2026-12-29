@@ -21,7 +21,13 @@ def physical(value, *, new=False):
         raise BridgeError("Use the real physical directory")
     return p
 
-def settings(executable,state,home):
+def port_number(port):
+    if type(port) is not int or not 1024 <= port <= 65535:
+        raise BridgeError("Choose a local port from 1024 to 65535")
+    return port
+
+def settings(executable,state,home,port=9271):
+    port = port_number(port)
     exe=Path(executable)
     if not exe.is_absolute() or not exe.is_file() or exe.name.lower() not in {"mijiaapi","mijiaapi.exe"} or not os.access(exe,os.X_OK):
         raise BridgeError("Choose the separately installed upstream executable")
@@ -32,13 +38,13 @@ def settings(executable,state,home):
     return {"backend":"community_cloud","experimental_mi_home":True,
             "community_executable":str(exe),"community_state_dir":str(st),"community_home_id":home,
             "allow_writes":False,"dashboard_enabled":True,"history_enabled":False,
-            "read_token_file":"read.token","allowed_hosts":["127.0.0.1:9271","localhost:9271"],
-            "allowed_origins":["http://127.0.0.1:9271","http://localhost:9271"],
+            "read_token_file":"read.token","allowed_hosts":[f"127.0.0.1:{port}",f"localhost:{port}"],
+            "allowed_origins":[f"http://127.0.0.1:{port}",f"http://localhost:{port}"],
             "devices":[],"scenes":[],"clients":[]}
 
-def prepare(directory,exe,state,home,apply=False):
+def prepare(directory,exe,state,home,apply=False,port=9271):
     p=physical(directory,new=True)
-    cfg=settings(exe,state,home)
+    cfg=settings(exe,state,home,port)
     report={"preview_only":not apply,"backend":"community_cloud","home_selected":True,
             "ha_required":False,"provider_auth_content_read":False,
             "real_directory_verified":False,"device_writes_enabled":False,"network_access":False}
@@ -80,7 +86,7 @@ def select_indices(answer, size, allow_all=False):
     return indices
 
 
-def wizard(directory, exe, state, ask=input, show=print):
+def wizard(directory, exe, state, ask=input, show=print, port=9271):
     """Owner-operated onboarding of a single household without Home Assistant.
 
     Authentication stays outside this helper. The three confirmations are for
@@ -89,7 +95,7 @@ def wizard(directory, exe, state, ask=input, show=print):
     """
     dest = physical(directory, new=True)
     # Validate local paths without requesting remote credentials or data.
-    cfg = settings(exe, state, "owner-lookup")
+    cfg = settings(exe, state, "owner-lookup",port)
     if ask("🔐 确认你已自行扫码并有权查看账户家庭，输入 YES 继续：").strip() != "YES":
         return {"status":"cancelled", "configuration_created":False}
     lookup = MijiaProvider(cfg, Path.cwd())
@@ -106,7 +112,7 @@ def wizard(directory, exe, state, ask=input, show=print):
     if len(selected_home) != 1:
         raise BridgeError("Select exactly one household")
     home = listed[selected_home[0]]["id"]
-    cfg = settings(exe, state, home)
+    cfg = settings(exe, state, home,port)
     provider = MijiaProvider(cfg, Path.cwd())
     rows, report = provider.inventory()
     if not rows or len(rows) > 500:
@@ -145,9 +151,9 @@ def wizard(directory, exe, state, ask=input, show=print):
     # New files only. If interrupted, leave partial private directory for owner inspection.
     write_private_new(dest/"read.token", secrets.token_urlsafe(40))
     write_private_new(dest/"config.json", json.dumps(proposed, ensure_ascii=False, indent=2))
-    show("✅ 已生成只读配置。请先执行 mhomebento.py check，再手动 serve，最后 mhome.py audit。")
+    show(f"✅ 已生成只读配置。请先执行 mhomebento.py check，再手动 serve --port {port}，最后 mhome.py --url http://127.0.0.1:{port}/mcp audit。")
     return {"status":"configuration_created", "configuration_created":True,
-            "enrolled":len(added), "coverage":report, "ha_required":False,
+            "port":port,"endpoint":f"http://127.0.0.1:{port}/mcp","enrolled":len(added), "coverage":report, "ha_required":False,
             "device_writes_enabled":False, "service_started":False,
             "physical_verification":False, "provider_auth_content_read":False}
 
@@ -159,6 +165,7 @@ def main(argv=None):
         q=sub.add_parser(command)
         q.add_argument("--executable",required=True,type=Path)
         q.add_argument("--state-dir",required=True,type=Path)
+        if command in ("wizard","prepare"):q.add_argument("--port",type=int,default=9271)
         if command=="homes":q.add_argument("--confirm-owner",action="store_true")
         elif command=="wizard":
             q.add_argument("--dir",required=True,type=Path)
@@ -178,9 +185,9 @@ def main(argv=None):
         elif a.command == "wizard":
             if not sys.stdin.isatty() or not sys.stdout.isatty():
                 raise BridgeError("Wizard requires an interactive local terminal")
-            out = wizard(a.dir, a.executable, a.state_dir)
+            out = wizard(a.dir, a.executable, a.state_dir,port=a.port)
         else:
-            out = prepare(a.dir, a.executable, a.state_dir, a.home_id, a.apply)
+            out = prepare(a.dir, a.executable, a.state_dir, a.home_id, a.apply,port=a.port)
         print(json.dumps(out,ensure_ascii=False,indent=2));return 0
     except (BridgeError,PrivateFileError,OSError,ValueError,TypeError,AttributeError,KeyError,EOFError,KeyboardInterrupt):
         print("Setup refused; verify the exact installed provider, private owner authorization and local paths. No login or device action was sent.",file=sys.stderr);return 2

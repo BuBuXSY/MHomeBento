@@ -195,6 +195,13 @@ for line in sys.stdin:
                 proc.wait()
             os.close(master)
 
+    def test_second_home_port_exact_allowlist(self):
+        c.prepare(self.dest,self.exe,self.state,"home-a",True,port=9272)
+        cfg=json.loads((self.dest/"config.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["allowed_hosts"],["127.0.0.1:9272","localhost:9272"])
+        self.assertEqual(cfg["allowed_origins"],["http://127.0.0.1:9272","http://localhost:9272"])
+        with self.assertRaises(BridgeError):
+            c.settings(self.exe,self.state,"home-a",0)
     def test_invalid_home(self):
         with self.assertRaises(BridgeError):c.prepare(self.dest,self.exe,self.state,"not/home")
         self.assertFalse(self.dest.exists())

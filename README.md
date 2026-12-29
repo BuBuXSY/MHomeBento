@@ -476,3 +476,5 @@ MHomeBento is an experimental, loopback-only MCP home gateway. It runs on Python
 
 
 **许可证：** MHomeBento 原创代码采用 MIT；python-miio、社区 mijia-mcp 等另外安装的独立依赖保留各自许可证。
+
+🐾 **联调诊断：** 第二家庭可用向导 `--port 9272` 自动生成本地 Host/Origin；`coverage` 按未支持类别/型号计数，`audit` 输出只读状态原因。详见 [社区云接入](COMMUNITY_CLOUD.md)。

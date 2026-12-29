@@ -66,3 +66,8 @@
 
 ## 0.1.0
 - Loopback authenticated MCP gateway, demo/HA/local MIoT backends, device allowlist and distinct read/control token, operation readback.
+
+### 联调反馈增强（尚待真实设备复测）
+- 未支持目录按公开型号及规格类别聚合；无凭据或设备身份输出。
+- 双家庭向导支持显式端口，生成精确本地 Host/Origin；MCP 地址错误提示 /mcp。
+- 只读数值属性以完整公开规格复核单位/属性实例，measurement 与开关区分；audit 诊断未知原因。无自动控制。

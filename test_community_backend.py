@@ -5,7 +5,7 @@ from pathlib import Path
 import threading
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from community_backend import (
     BridgeError, MijiaProvider, candidate_rows, catalog_coverage, decode_json_result, check_identity,
@@ -46,6 +46,8 @@ class CommunityTests(unittest.TestCase):
         self.assertEqual(report["returned_rows"],6)
         self.assertEqual(sum(report["counts"].values()),6)
         self.assertEqual(report["counts"]["unsupported_category"],1)
+        self.assertEqual(report["unsupported_categories"],{"door-lock":1})
+        self.assertEqual(report["unsupported_models"],{"yeelink.light.abc":1})
         self.assertEqual(report["counts"]["outside_selected_home"],1)
         self.assertEqual(report["counts"]["unknown_home"],1)
         self.assertEqual(report["counts"]["invalid_row"],1)
@@ -124,6 +126,28 @@ class CommunityTests(unittest.TestCase):
         p=self.provider([[LIGHT],dict(SPEC,properties=SPEC["properties"]+[duplicate])])
         self.assertEqual(p.read(candidate_rows([LIGHT],HOME)[0])["state"],"unknown")
         self.assertEqual(p.call.call_count,2)
+
+    def test_numeric_property_unit_verified_from_exact_public_spec(self):
+        row=dict(LIGHT, model="test.sensor.ht", spec_type="urn:miot-spec-v2:device:temperature-humidity-sensor:0000A00A:test-ht:1")
+        prop={"name":"temperature","type":"float","rw":"r","method":{"siid":2,"piid":1},"range":[-40,85,0.1]}
+        flat={"spec_type":row["spec_type"],"properties":[prop]}
+        matching={"service":"environment","property":"temperature","siid":2,"piid":1,"format":"float","unit":"celsius","range":[-40,85,0.1]}
+        with patch("community_backend.public_spec_metadata",return_value=[matching]):
+            p=self.provider([[row],flat,{"temperature":22.5}])
+            state=p.read(candidate_rows([row],HOME)[0])
+            self.assertEqual(state["state"],"measurement")
+            self.assertEqual(state["attributes"],{"temperature":22.5})
+            self.assertEqual(state["read_diagnostics"]["reason"],"reported")
+        for modified in (dict(matching,piid=2),dict(matching,unit="fahrenheit"),dict(matching,range=[0,100,1])):
+            with patch("community_backend.public_spec_metadata",return_value=[modified]):
+                p=self.provider([[row],flat])
+                state=p.read(candidate_rows([row],HOME)[0])
+                self.assertEqual(state["state"],"unknown")
+                self.assertEqual(state["read_diagnostics"]["reason"],"no_verified_property")
+                self.assertEqual(p.call.call_count,2)
+        with patch("community_backend.public_spec_metadata",side_effect=OSError("unavailable")):
+            p=self.provider([[row],flat])
+            self.assertEqual(p.read(candidate_rows([row],HOME)[0])["state"],"unknown")
 
     def test_owner_homes_sanitizes_address(self):
         p=self.provider([[{"id":"my-home","name":"家","address":"private"}]])
