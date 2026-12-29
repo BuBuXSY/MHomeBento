@@ -30,6 +30,9 @@ class IndependentTests(unittest.TestCase):
             self.assertEqual(status["enrolled_verified"],1)
             self.assertFalse(status["device_control_available"])
             self.assertEqual(g.tool("get_device_state",{"device_id":"community_lamp"},"read")["state"],"on")
+            compatibility=g.tool("get_device_compatibility",{"device_id":"community_lamp"},"read")
+            self.assertEqual(compatibility["detected_operations"],{})
+            self.assertEqual(compatibility["currently_verified_operations"],{})
             self.assertNotIn("set_device",{t["name"] for t in g.tools("read")})
             p.set.assert_not_called()
     def test_read_only_cloud_grant_refused(self):

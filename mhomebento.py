@@ -724,6 +724,9 @@ class Gateway:
 
     def supported(self,d,before,only_enrolled=True):
         """Only operations supported by current device evidence, with narrowed ranges."""
+        # A reported on/off state from a read-only provider is not evidence
+        # of a supported write operation, even when an upstream spec has RW.
+        if self.kind in {"community_cloud", "mijia_cloud"}:return {}
         if self.kind=="miot_lan" and "miot_read_properties" in d:return {}
         state=before.get("state");attrs=before.get("attributes",{})
         if not isinstance(state,str) or state in ("unknown","unavailable","offline","") or not isinstance(attrs,dict):return {}

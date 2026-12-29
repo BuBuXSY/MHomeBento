@@ -74,34 +74,66 @@ def decode_json_result(result):
     return payload
 
 
-def candidate_rows(raw, home):
-    """Require exact home-ID, DID, model and MIoT category. Shared is not ownership."""
+def catalog_coverage(raw, home):
+    """Account for every returned row without disclosing excluded device details.
+
+    Only exact selected-home rows with unique identifiers can be candidates.
+    Coverage is a directory count, never a claim of physical functionality.
+    """
     if not isinstance(raw, list):
         raise BridgeError("Provider directory response not a list")
-    out, seen = [], set()
+    rows, seen = [], set()
+    counts = {"supported_candidates": 0, "unsupported_category": 0,
+              "invalid_identity": 0, "outside_selected_home": 0,
+              "unknown_home": 0, "invalid_row": 0}
+    categories = {}
+    online = 0
     for x in raw:
-        if not isinstance(x, dict) or x.get("home_id") != home:
+        if not isinstance(x, dict):
+            counts["invalid_row"] += 1
+            continue
+        if x.get("home_id") != home:
+            counts["outside_selected_home" if isinstance(x.get("home_id"), str) and x.get("home_id") else "unknown_home"] += 1
             continue
         did, model, spec = x.get("did"), x.get("model"), x.get("spec_type")
+        if isinstance(did, str) and DID.fullmatch(did):
+            if did in seen:
+                raise BridgeError("Duplicate provider device identity; directory ambiguous")
+            seen.add(did)
         m = SPEC.fullmatch(spec) if isinstance(spec, str) else None
         if not isinstance(did, str) or not DID.fullmatch(did) or not isinstance(model, str) or not MODEL.fullmatch(model) or not m:
+            counts["invalid_identity"] += 1
             continue
         category = m.group(1)
+        # Report only known categories; do not echo arbitrary untrusted spec text.
         kind = CATEGORIES.get(category)
         if kind not in PROPS:
+            counts["unsupported_category"] += 1
+            categories["unsupported"] = categories.get("unsupported", 0) + 1
             continue
-        if did in seen:
-            raise BridgeError("Duplicate provider device identity; directory ambiguous")
-        seen.add(did)
-        out.append({
+        counts["supported_candidates"] += 1
+        categories[category] = categories.get(category, 0) + 1
+        online += int(x.get("isOnline") is True)
+        rows.append({
             "id": "community_" + hashlib.sha256(did.encode()).hexdigest()[:16],
             "community_did": did,
-            "model": model,"spec_type": spec,"category": category,
-            "kind": kind,"name": safe_label(x.get("name"), model),
-            "room": safe_label(x.get("room"), "未分配"),"allowed_ops": [],
+            "model": model, "spec_type": spec, "category": category,
+            "kind": kind, "name": safe_label(x.get("name"), model),
+            "room": safe_label(x.get("room"), "未分配"), "allowed_ops": [],
             "_online": x.get("isOnline") is True,
         })
-    return out
+    report = {"returned_rows": len(raw), "counts": counts,
+              "candidate_categories": categories, "candidates_reported_online": online,
+              "selected_home_rows": counts["supported_candidates"] + counts["unsupported_category"] + counts["invalid_identity"],
+              "independent_cloud_control_verified": False,
+              "physical_verification": False,
+              "note": "Provider-returned rows only; not a full Mi Home app inventory. Candidates require a subsequent state probe; cloud control remains unavailable."}
+    return rows, report
+
+
+def candidate_rows(raw, home):
+    """Require exact home-ID, DID, model and MIoT category."""
+    return catalog_coverage(raw, home)[0]
 
 
 def check_identity(d):
@@ -201,6 +233,10 @@ class MijiaProvider:
             seen.add(ident)
             out.append({"id":ident,"name":safe_label(x.get("name"),"未命名")})
         return out
+
+    def coverage(self):
+        """Owner-only, aggregate diagnostic. No private IDs/names or properties."""
+        return catalog_coverage(self.call("list_devices", {"home_id": self.home}), self.home)[1]
 
     def discover(self):
         rows = candidate_rows(self.call("list_devices", {"home_id":self.home}), self.home)

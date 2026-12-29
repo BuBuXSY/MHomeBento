@@ -1,6 +1,7 @@
 # 📝 Changelog
 
 ## 0.11.0
+- Count all upstream directory rows (including exclusions), owner-only aggregate coverage command, and bounded read-only terminal MCP compatibility audit. Cloud read-only state never implies detected write capability; document physical release acceptance before 1.0.0.
 - Optional independent community account provider (mijiaAPI 5.0.0 separate executable, upstream owner QR login, home selection, exact device/model/spec catalog and read-only properties). No proprietary cloud auth code copied; no ambiguous/shared cloud writes and no real accounts tested.
 - Native MIoT read-only sensor, humidifier and air purifier capability extensions; preview-first owner-approved grants for ordinary lights and fans, separate control token, live read-only capability checks.
 - Paged whole-home terminal overview, scoped independent native/read-only community client access, optional explicitly confirmed foreground manual control and local status watcher.

@@ -53,21 +53,34 @@ def homes(exe,state,confirm):
     cfg=settings(exe,state,"owner-lookup")
     return MijiaProvider(cfg,Path.cwd()).owner_homes()
 
+def coverage(exe, state, home, confirm):
+    if not confirm:
+        raise BridgeError("Confirm owner-operated read before checking private household coverage")
+    return MijiaProvider(settings(exe, state, home), Path.cwd()).coverage()
+
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     sub=p.add_subparsers(dest="command",required=True)
-    for command in ("homes","prepare"):
+    for command in ("homes","prepare","coverage"):
         q=sub.add_parser(command)
         q.add_argument("--executable",required=True,type=Path)
         q.add_argument("--state-dir",required=True,type=Path)
         if command=="homes":q.add_argument("--confirm-owner",action="store_true")
+        elif command=="coverage":
+            q.add_argument("--confirm-owner",action="store_true")
+            q.add_argument("--home-id",required=True)
         else:
             q.add_argument("--dir",required=True,type=Path)
             q.add_argument("--home-id",required=True)
             q.add_argument("--apply",action="store_true")
     a=p.parse_args(argv)
     try:
-        out=homes(a.executable,a.state_dir,a.confirm_owner) if a.command=="homes" else prepare(a.dir,a.executable,a.state_dir,a.home_id,a.apply)
+        if a.command == "homes":
+            out = homes(a.executable, a.state_dir, a.confirm_owner)
+        elif a.command == "coverage":
+            out = coverage(a.executable, a.state_dir, a.home_id, a.confirm_owner)
+        else:
+            out = prepare(a.dir, a.executable, a.state_dir, a.home_id, a.apply)
         print(json.dumps(out,ensure_ascii=False,indent=2));return 0
     except (BridgeError,PrivateFileError,OSError,ValueError,TypeError,AttributeError):
         print("Setup refused; verify the exact installed provider, private owner authorization and local paths. No login or device action was sent.",file=sys.stderr);return 2

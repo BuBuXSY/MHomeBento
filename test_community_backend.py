@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from community_backend import (
-    BridgeError, MijiaProvider, candidate_rows, decode_json_result, check_identity,
+    BridgeError, MijiaProvider, candidate_rows, catalog_coverage, decode_json_result, check_identity,
 )
 
 HOME = "owner-home"
@@ -37,6 +37,33 @@ class CommunityTests(unittest.TestCase):
         self.assertEqual(rows[0]["community_did"],"lamp_1")
         self.assertEqual(rows[0]["allowed_ops"],[])
         self.assertTrue(rows[0]["id"].startswith("community_"))
+
+    def test_coverage_accounts_for_exclusions_without_exporting_private_fields(self):
+        lock = dict(LIGHT, did="secret_lock", name="Private Door", spec_type="urn:miot-spec-v2:device:door-lock:0000A069:test:1")
+        rows, report = catalog_coverage([LIGHT, lock, dict(LIGHT,home_id="other"), dict(LIGHT,home_id=None), dict(LIGHT,did="/invalid"), None],HOME)
+        self.assertEqual(len(rows),1)
+        self.assertEqual(report["counts"]["invalid_identity"],1)
+        self.assertEqual(report["returned_rows"],6)
+        self.assertEqual(sum(report["counts"].values()),6)
+        self.assertEqual(report["counts"]["unsupported_category"],1)
+        self.assertEqual(report["counts"]["outside_selected_home"],1)
+        self.assertEqual(report["counts"]["unknown_home"],1)
+        self.assertEqual(report["counts"]["invalid_row"],1)
+        self.assertFalse(report["physical_verification"])
+        self.assertNotIn("secret_lock",str(report))
+        self.assertNotIn("Private Door",str(report))
+        self.assertNotIn("lamp_1",str(report))
+        self.assertNotIn(HOME,str(report))
+
+    def test_coverage_duplicate_including_unsupported_refused(self):
+        duplicate = dict(LIGHT,spec_type="urn:miot-spec-v2:device:door-lock:0000A069:test:1")
+        with self.assertRaises(BridgeError):
+            catalog_coverage([LIGHT,duplicate],HOME)
+
+    def test_coverage_one_catalog_call(self):
+        p=self.provider([[LIGHT]])
+        self.assertEqual(p.coverage()["counts"]["supported_candidates"],1)
+        p.call.assert_called_once_with("list_devices",{"home_id":HOME})
 
     def test_duplicate_identity_is_not_accepted(self):
         with self.assertRaises(BridgeError):

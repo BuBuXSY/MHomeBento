@@ -109,3 +109,31 @@ rather than auto-upgrade or silently switch provider.
 ## 🔬 Exact-property cloud control research (not production MCP)
 
 An independently licensed GPL-compatible [one-shot research worker](experiments/community-power-worker/README.md) is kept under experiments. It tests the documented raw DID/SIID/PIID property API with exact owner UID/home/model checks, shared-device refusal, a unique public light/fan power mapping, zero-retry transport, no redirect resend, exact response and fresh readback. It requires a separate explicit interactive owner pilot; never expose it as an MCP tool or run a real pilot without reviewing the actual appliance and accepting that an uncertain result is not success. The worker is excluded from source release packages and Docker images. No household account or appliance was involved in the offline tests.
+
+
+## 📊 覆盖率与正式版验收 / Coverage & release gate
+
+On the owner's own authenticated terminal, after selecting the exact home:
+
+```sh
+python3 community_setup.py coverage --executable "$EXE" --state-dir "$STATE" --home-id OWNER_SELECTED_HOME_ID --confirm-owner
+python3 mhome.py --token-file "$DEST/read.token" --json audit --offset 0 --limit 5
+```
+
+The first report accounts for every returned provider row, including unsupported
+categories, missing/invalid identities, unknown homes and different-home rows.
+Duplicate identities in the selected home fail closed. It uses one directory
+query only, with no property query or control action. The output is aggregate
+counts and known categories only; no raw identifiers, credentials, addresses,
+device names or unrelated household details. The provider's returned directory
+may itself be incomplete: compare the selected-home count with the real app.
+
+The second report checks at most five enrolled entries per page via the same
+read-only MCP path as an AI client. It distinguishes reported/unavailable/unknown/query
+failure, detected capabilities and token-permitted capabilities. A cloud readback
+does not verify any cloud write; unsupported or unverified devices are not
+represented as controllable. Keep reports local unless deliberately sharing them.
+Follow `next_offset` until the selected room/home is covered. Review any nonzero
+exit or missing row, then check actual app parity. Neither command can attest to
+a physical change or mark 1.0.0 ready.
+

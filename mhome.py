@@ -76,6 +76,77 @@ def read_command(link,command,args):
         raise LinkError("Official Mi Home authorization pending; no device tools")
     return link.decode_tool(link.remote_tool(READ_COMMANDS[command],args))
 
+
+def audit(link, offset=0, limit=5, room=None):
+    """Bounded read-only compatibility report through the actual MCP client."""
+    if type(offset) is not int or not 0 <= offset <= 10000 or type(limit) is not int or not 1 <= limit <= 5:
+        raise LinkError("Audit page must contain 1–5 devices")
+    if not isinstance(link.info, dict) or link.info.get("mode") != "read_only":
+        raise LinkError("Audit requires the read-only token")
+    gateway = link.info
+    report = {"version": gateway.get("version"), "backend": gateway.get("backend"),
+              "simulation": gateway.get("simulated") is True, "scope": gateway.get("scope"),
+              "offset": offset, "limit": limit, "enrolled_total": None,
+              "matching_total": None, "next_offset": None, "devices": [],
+              "physical_verification": False, "control_commands_sent": 0}
+    if gateway.get("scope") == "awaiting_official_authorization":
+        report["status"] = "awaiting_authorization"
+        report["note"] = "MCP connection only; no home or device directory."
+        return report
+    rows = read_command(link, "devices", {"room": room} if room else {}).get("devices")
+    if not isinstance(rows, list) or len(rows) > 10000:
+        raise LinkError("Invalid device directory")
+    ids = set()
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str) or row["id"] in ids:
+            raise LinkError("Ambiguous enrolled device directory")
+        ids.add(row["id"])
+    report["enrolled_total"] = gateway.get("devices")
+    report["matching_total"] = len(rows)
+    report["next_offset"] = offset + limit if offset + limit < len(rows) else None
+    counts = {"reported": 0, "unavailable": 0, "unknown": 0, "query_failed": 0}
+    for row in rows[offset:offset+limit]:
+        result = {"id": row["id"], "kind": row.get("kind") if row.get("kind") in ICON else "unknown",
+                  "status": "query_failed", "detected_operations": [],
+                  "currently_verified_operations": []}
+        try:
+            data = read_command(link, "compat", {"device_id": row["id"]})
+            if (data.get("device", {}).get("id") != row["id"] or
+                data.get("read_status") not in {"reported", "unknown", "unavailable"} or
+                data.get("physical_verification") is not False):
+                raise LinkError("Unexpected compatibility response")
+            result["status"] = data["read_status"]
+            for field in ("detected_operations", "currently_verified_operations"):
+                caps = data.get(field, {})
+                if not isinstance(caps, dict):
+                    raise LinkError("Invalid capability result")
+                if result["status"] == "reported":
+                    result[field] = sorted(set(caps) & set(OPERATIONS))
+        except (LinkError, ValueError, KeyError, TypeError, AttributeError, OSError):
+            # Never retry or silently count missing rows as successful.
+            result.update(status="query_failed", detected_operations=[], currently_verified_operations=[])
+        counts[result["status"]] += 1
+        report["devices"].append(result)
+    report.update(status="page_checked", counts=counts,
+                  all_page_reported=bool(report["devices"]) and counts["reported"]==len(report["devices"]),
+                  note="State and capability reports only. Read-token permissions are not owner control permissions. Compare against the Mi Home app; unlisted devices and physical actions are not verified.")
+    return report
+
+
+def pretty_audit(report):
+    if report["status"] == "awaiting_authorization":
+        return "🔐 MCP 已连接，但暂无米家授权及设备目录。"
+    counts=report["counts"]
+    lines=["🧪 设备兼容性验收｜"+safe(report["backend"]),
+           "📋 已登记筛选 "+safe(report["matching_total"])+" 台，本页 "+safe(len(report["devices"]))+" 台",
+           "📡 有回执 "+safe(counts["reported"])+"｜不可用 "+safe(counts["unavailable"])+"｜未知 "+safe(counts["unknown"])+"｜失败 "+safe(counts["query_failed"])]
+    for row in report["devices"]:
+        lines.append("  "+safe(row["id"])+" · "+safe(row["status"])+" · 检测能力 "+safe(", ".join(row["detected_operations"]) or "无"))
+    if report["next_offset"] is not None:
+        lines.append("➡️ 下一页 --offset "+safe(report["next_offset"]))
+    lines.append("🔒 仅只读核验；未发送家电命令，未验证物理功能。")
+    return "\n".join(lines)
+
 class ManualControlLink(ReadLink):
     """Only for foreground terminal confirmation. Never available to stdio bridge."""
     def check_manual(self):
@@ -181,6 +252,8 @@ def main():
     for name in ("home","rooms","scenes","auth"):sub.add_parser(name)
     menu_parser=sub.add_parser("menu")
     menu_parser.add_argument("--control-token-file",type=Path,help="Optional, owner-approved foreground manual control")
+    audit_parser=sub.add_parser("audit",help="只读分页验收设备回执与可检测能力")
+    audit_parser.add_argument("--room");audit_parser.add_argument("--offset",type=int,default=0);audit_parser.add_argument("--limit",type=int,default=5)
     overview=sub.add_parser("overview")
     overview.add_argument("--room");overview.add_argument("--offset",type=int,default=0);overview.add_argument("--limit",type=int,default=5)
     d=sub.add_parser("devices");d.add_argument("--room");d.add_argument("--name");d.add_argument("--kind",choices=sorted(ICON))
@@ -217,6 +290,10 @@ def main():
                 control=ManualControlLink(a.url,a.control_token_file)
                 control.check_manual()
             menu(link,control);return 0
+        if a.command=="audit":
+            result=audit(link,a.offset,a.limit,a.room)
+            print(json.dumps(result,ensure_ascii=False,allow_nan=False,indent=2) if a.json else pretty_audit(result))
+            return 0 if result.get("all_page_reported") else 1
         args={}
         if a.command=="devices":args={k:v for k,v in (("room",a.room),("name",a.name),("kind",a.kind)) if v}
         if a.command in {"state","compat","profile","history"}:args["device_id"]=a.device

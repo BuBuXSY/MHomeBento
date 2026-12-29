@@ -35,6 +35,14 @@ class SetupTests(unittest.TestCase):
             factory.return_value.owner_homes.return_value=[{"home_id":"home-a","name":"Test"}]
             self.assertEqual(c.homes(self.exe,self.state,True)[0]["home_id"],"home-a")
             factory.return_value.owner_homes.assert_called_once_with()
+    def test_coverage_requires_owner_confirmation(self):
+        with patch.object(c,"MijiaProvider") as factory:
+            with self.assertRaises(BridgeError):
+                c.coverage(self.exe,self.state,"home-a",False)
+            factory.assert_not_called()
+            factory.return_value.coverage.return_value={"returned_rows":4}
+            self.assertEqual(c.coverage(self.exe,self.state,"home-a",True)["returned_rows"],4)
+            factory.return_value.coverage.assert_called_once_with()
     def test_invalid_home(self):
         with self.assertRaises(BridgeError):c.prepare(self.dest,self.exe,self.state,"not/home")
         self.assertFalse(self.dest.exists())

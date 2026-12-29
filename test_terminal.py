@@ -41,6 +41,38 @@ class TerminalTests(unittest.TestCase):
                 r=self.cli("--json",*cmd)
                 self.assertEqual(r.returncode,0,r.stderr)
                 self.assertIsInstance(json.loads(r.stdout),dict)
+    def test_audit_actual_cli_read_only(self):
+        self.g.backend.set=MagicMock()
+        r=self.cli("--json","audit","--limit","1")
+        self.assertEqual(r.returncode,0,r.stderr)
+        report=json.loads(r.stdout)
+        self.assertTrue(report["simulation"])
+        self.assertEqual(len(report["devices"]),1)
+        self.assertEqual(report["counts"]["reported"],1)
+        self.assertEqual(report["control_commands_sent"],0)
+        self.assertFalse(report["physical_verification"])
+        self.assertEqual(report["devices"][0]["currently_verified_operations"],[])
+        self.g.backend.set.assert_not_called()
+
+    def test_audit_invalid_bounds_and_missing_report(self):
+        for limit in (0,6):
+            self.assertNotEqual(self.cli("audit","--limit",str(limit)).returncode,0)
+        link=MagicMock()
+        link.info={"mode":"read_only","scope":"simulation","devices":1}
+        with unittest.mock.patch.object(t,"read_command",side_effect=[{"devices":[{"id":"lamp","kind":"light"}]},{}]):
+            report=t.audit(link)
+        self.assertEqual(report["counts"]["query_failed"],1)
+        self.assertEqual(report["devices"][0]["detected_operations"],[])
+
+    def test_audit_standalone_not_a_verified_home(self):
+        link=MagicMock()
+        link.info={"mode":"read_only","scope":"awaiting_official_authorization","backend":"standalone"}
+        report=t.audit(link)
+        self.assertEqual(report["status"],"awaiting_authorization")
+        self.assertIsNone(report["matching_total"])
+        self.assertFalse(report["physical_verification"])
+        link.remote_tool.assert_not_called()
+
     def test_terminal_pipe_cannot_control(self):
         r=self.cli("set",self.id,"power","true","--control-token-file",str(self.root/"control.token"))
         self.assertNotEqual(r.returncode,0)

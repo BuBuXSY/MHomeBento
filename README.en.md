@@ -33,6 +33,12 @@ Prefer native on constrained routers; use the container edition on a suitable Do
 
 See [community account provider](COMMUNITY_CLOUD.md): an owner signs in using the independently installed mijiaAPI 5.0.0 QR flow, selects an exact home ID and reviews an enrolled read-only catalog. The upstream does not prove an unambiguous writable service or ownership, so cloud writes remain disabled. The [native LAN route](MIOT_NATIVE.md) supports exact owner-authorized IP/model/token and explicit control grants for ordinary supported lights/fans; extended sensor/purifier/humidifier mappings remain read-only. No actual household device or account was verified. Terminal now has paged whole-home overview, optional foreground owner-confirmed controls and per-device capabilities.
 
+## ✅ Road to 1.0.0: release acceptance (current version is 0.11.0)
+
+Compare the owner's Mi Home app inventory with the selected-home provider coverage report, including unsupported and unmatched rows. Run `python3 mhome.py --token-file /private/read.token --json audit --limit 5` and follow `next_offset`. Each page is read-only and contains no raw account IDs, device IDs from Xiaomi, IPs, tokens, device names or state values. A nonzero exit means not all rows in the page reported; a successful page does not verify physical control. See [community coverage and release gate](COMMUNITY_CLOUD.md).
+
+Before declaring 1.0.0, physically verify each claimed supported model and operation, independent owner sign-in and selected-home inventory, native and container deployments, rollback/recovery, and the actual Muse/Codex client over the owner's private Tailscale network on supported platforms. Keep unverified devices explicitly labeled, never equate an offline simulated test with a real household action, and do not expose research-only cloud writes as production tools.
+
 ## ⭐ v0.11: HA-independent providers and terminal experience
 
 Target: permitted official Mi Home account authorization → MHomeBento → private Tailscale HTTPS → Muse/Codex. HA is an optional compatibility backend, not a runtime requirement. **Standalone mode has no real Xiaomi account connection yet.** It exposes two diagnostic tools only, never creates demo devices or a control credential, and rejects all appliance operations. An unavailable device directory is unknown, not an empty real house.
