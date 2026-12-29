@@ -41,3 +41,5 @@ Official references:
 - [Xiaomi manifest](https://github.com/XiaoMi/ha_xiaomi_home/blob/v0.5.0/custom_components/xiaomi_home/manifest.json)
 - [Xiaomi integration license](https://github.com/XiaoMi/ha_xiaomi_home/blob/main/LICENSE.md)
 - [Xiaomi legal notice](https://github.com/XiaoMi/ha_xiaomi_home/blob/main/LegalNotice.md)
+
+Deployment helper and owner-operated instructions: [Lite Backend](../../LITE_BACKEND.md).

@@ -4,6 +4,9 @@ on:
     paths:
       - 'experiments/ha-lite/**'
       - '.github/workflows/ha-lite-benchmark.yml'
+      - 'lite_backend.py'
+      - 'test_lite_backend.py'
+      - 'LITE_BACKEND.md'
 permissions:
   contents: read
 jobs:
@@ -32,3 +35,30 @@ jobs:
           path: ${{ runner.temp }}/ha-lite-result.json
           if-no-files-found: error
           retention-days: 7
+  native-plan:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify local preview, private files and no remote engine calls
+        run: python -m unittest -v test_lite_backend
+  generated-deployment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test local preview and staging
+        run: python -m unittest -v test_lite_backend
+      - name: Start actual generated official Compose (only disposable local HA)
+        run: python experiments/ha-lite/deployment_check.py --dir "$RUNNER_TEMP/mhomebento-lite-deploy"
