@@ -1,6 +1,6 @@
 "use strict";
 const $ = id => document.getElementById(id);
-let token = "", nextOffset = null, nonce = 0, currentOffset = 0, busy = false, epoch = 0;
+let token = "", nextOffset = null, nonce = 0, currentOffset = 0, busy = false, epoch = 0, previousOffsets = [];
 const labels={light:"灯具",fan:"风扇/净化器",climate:"空调",sensor:"传感器",binary_sensor:"二元传感器",vacuum:"扫地机",cover:"窗帘",humidifier:"加湿器",media_player:"媒体设备"};
 const icons={light:"💡",fan:"🌀",climate:"❄️",sensor:"🌡️",binary_sensor:"📟",vacuum:"🤖",cover:"🪟",humidifier:"💧",media_player:"🎵"};
 function note(message){$("status").textContent=message;}
@@ -34,14 +34,14 @@ function render(data,offset){
   const health=data.page_status||{};
   $("health").textContent="已报告 "+(health.reported??0)+" · 不可用 "+(health.unavailable??0)+" · 未知 "+(health.unknown??0);
   $("count").textContent=String(data.total??0);
-  $("page").textContent=data.total?String(offset+1)+"–"+Math.min(offset+10,data.total):"—";
+  $("page").textContent=data.total?String(offset+1)+"–"+Math.min(offset+(data.devices||[]).length,data.total):"—";
   nextOffset=data.next_offset;
   $("next").disabled=nextOffset===null||nextOffset===undefined;
 }
-function lock(on){busy=on;$("refresh").disabled=on||!token;$("rooms").disabled=on||!token;$("kinds").disabled=on||!token;$("next").disabled=on||!token||nextOffset==null;$("prev").disabled=on||!token||currentOffset<1;}
-function clearPage(){nextOffset=null;currentOffset=0;$("devices").replaceChildren();$("count").textContent="—";$("page").textContent="—";$("health").textContent="未读取";}
+function lock(on){busy=on;$("refresh").disabled=on||!token;$("rooms").disabled=on||!token;$("kinds").disabled=on||!token;$("next").disabled=on||!token||nextOffset==null;$("prev").disabled=on||!token||previousOffsets.length===0;}
+function clearPage(){nextOffset=null;currentOffset=0;previousOffsets=[];$("devices").replaceChildren();$("count").textContent="—";$("page").textContent="—";$("health").textContent="未读取";}
 function clearSession(){clearPage();$("scenes").replaceChildren();$("rooms").replaceChildren(new Option("全部房间",""));$("kinds").replaceChildren(new Option("全部类型",""));$("backend").textContent="只读";}
-async function update(offset=0,initial=false){
+async function update(offset=0,initial=false,nav="reset"){
   if(busy||!token)return;
   const start=epoch; lock(true);note("正在读取已授权设备…");
   try{
@@ -63,14 +63,15 @@ async function update(offset=0,initial=false){
     if(room)args.room=room;
     if(kind)args.kind=kind;
     const data=await call("get_home_snapshot",args);if(start!==epoch)return;
+    if(nav==="next")previousOffsets.push(currentOffset);else if(nav==="previous")previousOffsets.pop();else if(nav!=="refresh")previousOffsets=[];
     currentOffset=offset;render(data,offset);note("已更新 · "+new Date().toLocaleTimeString()+" · 仅按需查询");
   }catch(err){if(start===epoch){clearPage();note((err.message||"读取失败")+" · 已清除旧设备状态");}}
   finally{if(start===epoch)lock(false);}
 }
 $("login").addEventListener("submit",e=>{e.preventDefault();epoch++;busy=false;clearSession();token=$("token").value;$("token").value="";$("logout").disabled=false;update(0,true);});
-$("refresh").addEventListener("click",()=>update(currentOffset));
+$("refresh").addEventListener("click",()=>update(currentOffset,false,"refresh"));
 $("rooms").addEventListener("change",()=>update(0));
 $("kinds").addEventListener("change",()=>update(0));
-$("prev").addEventListener("click",()=>update(Math.max(0,currentOffset-10)));
-$("next").addEventListener("click",()=>{if(nextOffset!==null)update(nextOffset);});
+$("prev").addEventListener("click",()=>{if(previousOffsets.length)update(previousOffsets[previousOffsets.length-1],false,"previous");});
+$("next").addEventListener("click",()=>{if(nextOffset!==null)update(nextOffset,false,"next");});
 $("logout").addEventListener("click",()=>{epoch++;token="";busy=false;clearSession();$("logout").disabled=true;lock(false);note("已清空本页令牌和设备数据。");});

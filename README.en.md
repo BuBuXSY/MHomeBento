@@ -1,4 +1,4 @@
-# 🏠 MHomeBento 0.4.0
+# 🏠 MHomeBento 0.5.0
 
 [简体中文](README.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
 
@@ -21,7 +21,22 @@ Visit `http://127.0.0.1:9271/dashboard` locally, enter the generated read token 
 
 `sh doctor.sh` is read-only. `sh install.sh --prefix /opt/mhomebento` only previews an install; `--apply` creates files in a new directory and initializes read-only demo configuration. No package installs, services, network or firewall changes. Review device resources and ensure Python modules are available first.
 
-## 🆕 v0.4: device management and deployment
+## 🔌 v0.5: cross-client and device compatibility
+
+Connecting to MCP is not proof that an appliance is reachable or supports every action. Use the optional standard-library POSIX read-only HTTP checker or stdio-to-HTTP adapter:
+
+```sh
+python3 mcp_client.py check --url https://router.example.invalid/mcp --token-file /path/to/read.token
+python3 mcp_client.py check --url https://router.example.invalid/mcp --token-file /path/to/read.token --device living_room_light
+```
+
+A stdio-only local client may launch `python3 /path/to/mcp_client.py stdio --url https://router.example.invalid/mcp --token-file /path/to/read.token` with absolute paths. The token remains in an owner-only file; only trusted HTTPS or loopback HTTP, no redirects, no control credentials, no arbitrary tool passthrough. Native HTTP clients are preferred on Windows and remain usable on other platforms when they support Streamable HTTP and Bearer authentication. Python SDK verification covers both HTTP and stdio-to-HTTP with a local demo/fake HA; Muse, router architectures and physical appliances remain untested. Cloud clients cannot use the private Tailnet unless their runtime has access; do not publish the household endpoint.
+
+`get_device_compatibility` separates reported/unavailable/unknown state, backend limits, detected capabilities and verified operations under the current credential. Snapshot pages are capped at 10 demo / 3 HA / 1 MIoT LAN / 2 community cloud; always follow next_offset. A timeout is not an off state. MIoT library command retries are disabled (read-only discovery handshakes can still retry); fan speed requires feature evidence and a valid reported percentage.
+
+Wi-Fi/Ethernet lights/fans may use the exact-model MIoT LAN mapping or HA. Zigbee, BLE Mesh and Matter devices require a compatible integration/gateway; no direct IP assumptions. Xiaomi's own integration documents limitations for Bluetooth, IR and virtual devices. Sensors, covers, humidifiers and media players remain read-only; ordinary cooling and vacuum actions require exact HA capability and owner enrollment. Locks, cameras, heaters and generic switches are not exposed. See the [compatibility matrix](README.md) and [Xiaomi official integration](https://github.com/XiaoMi/ha_xiaomi_home).
+
+## v0.4: device management and deployment
 
 Local-only commands generate a new owner-only preview beside the existing configuration. Rename or move an enrolled device, revoke an existing permission, or remove it with `--remove`. A scene reference blocks removal or relevant revocation; no privilege expansion or automatic application.
 

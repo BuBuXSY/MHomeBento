@@ -1,5 +1,11 @@
 # 📝 Changelog
 
+## 0.5.0
+- POSIX read-only MCP connection checker and stdio-to-Streamable-HTTP bridge, explicit HTTPS/loopback policy, separate read token, no redirects or write passthrough.
+- Per-enrollment device compatibility, reported/unavailable/unknown distinction, backend specific page limits and dashboard variable-size paging.
+- Disable python-miio command resend retries; require explicit fan speed capability and validate integer cooling limits.
+- Real Python MCP SDK stdio and HTTP interoperability tests, device-type compatibility matrix, bilingual instructions. Actual Muse, OpenWrt and appliances not claimed tested.
+
 ## 0.4.0
 - Local-only device rename, room reassignment, permission revocation and removal previews; preserve the original configuration and block conflicting scene references.
 - Bounded read-only probe, gateway metadata tool, room/type filters, per-page reported/unavailable/unknown status, bidirectional pagination and stale-state clearing.
