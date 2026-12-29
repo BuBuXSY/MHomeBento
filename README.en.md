@@ -29,6 +29,10 @@ The CI artifact `mhomebento-two-source-editions` contains versioned native and c
 
 Prefer native on constrained routers; use the container edition on a suitable Docker host. Neither bundles or silently installs HA. Official Mi Home account authorization takes place in the genuine HA instance. Optional native [MIoT LAN enrollment](MIOT_NATIVE.md) uses community python-miio with an owner-supplied exact device token, for supported local lights/fans only; no HA needed for this experimental route. A container cannot treat the host's loopback address as its own; see the [container guide](CONTAINER.md).
 
+## 🧭 Guided owner onboarding
+
+Once the owner signs in using the separate community provider's own QR flow, run `python3 community_setup.py wizard --executable <absolute-path> --state-dir <private-auth-directory> --dir <new-private-config-directory>`. Select exactly one home and explicit devices in a foreground terminal, then confirm creation of a new read-only configuration. A fresh identity check precedes saving; cancellation never creates the configuration, and the wizard performs no control or service startup. See [the setup guide](COMMUNITY_CLOUD.md), followed by `mhome.py audit`.
+
 ## 🏠 Independent experimental routes (no Home Assistant)
 
 See [community account provider](COMMUNITY_CLOUD.md): an owner signs in using the independently installed mijiaAPI 5.0.0 QR flow, selects an exact home ID and reviews an enrolled read-only catalog. The upstream does not prove an unambiguous writable service or ownership, so cloud writes remain disabled. The [native LAN route](MIOT_NATIVE.md) supports exact owner-authorized IP/model/token and explicit control grants for ordinary supported lights/fans; extended sensor/purifier/humidifier mappings remain read-only. No actual household device or account was verified. Terminal now has paged whole-home overview, optional foreground owner-confirmed controls and per-device capabilities.

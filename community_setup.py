@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import secrets
 import sys
+import unicodedata
 from community_backend import MijiaProvider, BridgeError, HOME
 from private_files import private_directory, verify_private, write_private_new, PrivateFileError
 
@@ -58,14 +59,109 @@ def coverage(exe, state, home, confirm):
         raise BridgeError("Confirm owner-operated read before checking private household coverage")
     return MijiaProvider(settings(exe, state, home), Path.cwd()).coverage()
 
+def label(value):
+    """Never allow upstream labels to inject terminal escape or bidi controls."""
+    return "".join(c if unicodedata.category(c) not in {"Cc","Cf","Cs"} else "�" for c in str(value))[:120]
+
+
+def select_indices(answer, size, allow_all=False):
+    """Explicit bounded numeric choices; no fuzzy name matches or defaults."""
+    if allow_all and answer == "ALL" and 1 <= size <= 500:
+        return list(range(size))
+    if not isinstance(answer, str) or len(answer) > 2500:
+        raise BridgeError("Invalid selection")
+    parts = answer.split(",")
+    if (not parts or len(parts) > size or
+        any(not x.isascii() or not x.isdigit() or len(x) > 3 for x in parts)):
+        raise BridgeError("Choose the displayed exact number(s)")
+    indices = [int(x)-1 for x in parts]
+    if not indices or any(not 0 <= i < size for i in indices) or len(indices) != len(set(indices)):
+        raise BridgeError("Invalid or duplicate selection")
+    return indices
+
+
+def wizard(directory, exe, state, ask=input, show=print):
+    """Owner-operated onboarding of a single household without Home Assistant.
+
+    Authentication stays outside this helper. The three confirmations are for
+    home directory access, explicit target selection and local config creation.
+    No credentials are read by this code, no properties or device actions sent.
+    """
+    dest = physical(directory, new=True)
+    # Validate local paths without requesting remote credentials or data.
+    cfg = settings(exe, state, "owner-lookup")
+    if ask("🔐 确认你已自行扫码并有权查看账户家庭，输入 YES 继续：").strip() != "YES":
+        return {"status":"cancelled", "configuration_created":False}
+    lookup = MijiaProvider(cfg, Path.cwd())
+    listed = lookup.owner_homes()
+    if not listed or len(listed) > 100:
+        raise BridgeError("Empty or oversized household directory")
+    show("🏡 选择一个家庭（各家庭使用独立配置）：")
+    for i, home in enumerate(listed, 1):
+        show(f"  {i}. {label(home['name'])}")
+    answer = ask("家庭编号，或回车取消：").strip()
+    if not answer:
+        return {"status":"cancelled", "configuration_created":False}
+    selected_home = select_indices(answer, len(listed))
+    if len(selected_home) != 1:
+        raise BridgeError("Select exactly one household")
+    home = listed[selected_home[0]]["id"]
+    cfg = settings(exe, state, home)
+    provider = MijiaProvider(cfg, Path.cwd())
+    rows, report = provider.inventory()
+    if not rows or len(rows) > 500:
+        raise BridgeError("No supported candidates or too many devices for interactive wizard; use manual discovery")
+    show(f"📊 本家庭返回记录 {report['selected_home_rows']} · 可登记 {len(rows)} · 其余需人工核验")
+    show("🎛️ 明确选择要登记的设备（只读，不控制）：")
+    for i, row in enumerate(rows, 1):
+        show(f"  {i}. {label(row['room'])} / {label(row['name'])} · {label(row['category'])}")
+    answer = ask("输入编号（如 1,3,5），ALL 登记所有支持项，回车取消：").strip()
+    if not answer:
+        return {"status":"cancelled", "configuration_created":False}
+    indices = select_indices(answer, len(rows), allow_all=True)
+    selected = [rows[i] for i in indices]
+    show(f"📋 将生成 {len(selected)} 台设备的只读配置；不会启动服务，不会修改米家或现有文件。")
+    if ask("确认保存新配置，输入 YES：").strip() != "YES":
+        return {"status":"cancelled", "configuration_created":False}
+    # Fresh same-home catalog must still contain exactly the reviewed identities.
+    # Never enroll a newly discovered target by name or by its changed position.
+    refreshed, _ = provider.inventory()
+    now = {r["community_did"]:r for r in refreshed}
+    keys = ("community_did","model","spec_type","category","kind","name","room")
+    if any(r["community_did"] not in now or
+           any(now[r["community_did"]].get(k) != r.get(k) for k in keys) for r in selected):
+        raise BridgeError("Selected device directory changed; restart wizard")
+    from mhomebento import enrollment_preview, Rejected
+    try:
+        proposed, added = enrollment_preview(cfg, {"review_required":True,"candidates":refreshed},
+                                              [r["community_did"] for r in selected])
+    except Rejected:
+        raise BridgeError("Selected identities failed enrollment checks") from None
+    if len(added) != len(selected) or proposed.get("allow_writes") is not False:
+        raise BridgeError("Enrollment did not exactly match selection")
+    physical(dest, new=True)
+    private_directory(dest)
+    verify_private(dest, directory=True)
+    # New files only. If interrupted, leave partial private directory for owner inspection.
+    write_private_new(dest/"read.token", secrets.token_urlsafe(40))
+    write_private_new(dest/"config.json", json.dumps(proposed, ensure_ascii=False, indent=2))
+    show("✅ 已生成只读配置。请先执行 mhomebento.py check，再手动 serve，最后 mhome.py audit。")
+    return {"status":"configuration_created", "configuration_created":True,
+            "enrolled":len(added), "coverage":report, "ha_required":False,
+            "device_writes_enabled":False, "service_started":False,
+            "physical_verification":False, "provider_auth_content_read":False}
+
+
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     sub=p.add_subparsers(dest="command",required=True)
-    for command in ("homes","prepare","coverage"):
+    for command in ("homes","prepare","coverage","wizard"):
         q=sub.add_parser(command)
         q.add_argument("--executable",required=True,type=Path)
         q.add_argument("--state-dir",required=True,type=Path)
         if command=="homes":q.add_argument("--confirm-owner",action="store_true")
+        elif command=="wizard":
+            q.add_argument("--dir",required=True,type=Path)
         elif command=="coverage":
             q.add_argument("--confirm-owner",action="store_true")
             q.add_argument("--home-id",required=True)
@@ -79,9 +175,13 @@ def main(argv=None):
             out = homes(a.executable, a.state_dir, a.confirm_owner)
         elif a.command == "coverage":
             out = coverage(a.executable, a.state_dir, a.home_id, a.confirm_owner)
+        elif a.command == "wizard":
+            if not sys.stdin.isatty() or not sys.stdout.isatty():
+                raise BridgeError("Wizard requires an interactive local terminal")
+            out = wizard(a.dir, a.executable, a.state_dir)
         else:
             out = prepare(a.dir, a.executable, a.state_dir, a.home_id, a.apply)
         print(json.dumps(out,ensure_ascii=False,indent=2));return 0
-    except (BridgeError,PrivateFileError,OSError,ValueError,TypeError,AttributeError):
+    except (BridgeError,PrivateFileError,OSError,ValueError,TypeError,AttributeError,KeyError,EOFError,KeyboardInterrupt):
         print("Setup refused; verify the exact installed provider, private owner authorization and local paths. No login or device action was sent.",file=sys.stderr);return 2
 if __name__=="__main__":sys.exit(main())

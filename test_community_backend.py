@@ -60,6 +60,14 @@ class CommunityTests(unittest.TestCase):
         with self.assertRaises(BridgeError):
             catalog_coverage([LIGHT,duplicate],HOME)
 
+    def test_inventory_one_catalog_call(self):
+        p=self.provider([[LIGHT]])
+        rows,report=p.inventory()
+        self.assertEqual(len(rows),1)
+        self.assertEqual(report["counts"]["supported_candidates"],1)
+        self.assertNotIn("_online",rows[0])
+        p.call.assert_called_once_with("list_devices",{"home_id":HOME})
+
     def test_coverage_one_catalog_call(self):
         p=self.provider([[LIGHT]])
         self.assertEqual(p.coverage()["counts"]["supported_candidates"],1)
