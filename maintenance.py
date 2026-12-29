@@ -89,23 +89,112 @@ def safe_rel(s):
 def signature(st):
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
-def file_stat(p):
+if os.name == "nt":
+    # On Windows Python's path stat and CRT descriptor stat can return different
+    # device/index/timestamps for the same unchanged NTFS file. Use the *same*
+    # Win32 handle queries for both, not a reduced timestamp-only comparison.
+    import ctypes as _ct
+    from ctypes import wintypes as _wt
+    import msvcrt as _ms
+
+    class _FileBasicInfo(_ct.Structure):
+        _fields_=[("CreationTime",_ct.c_longlong),("LastAccessTime",_ct.c_longlong),
+                  ("LastWriteTime",_ct.c_longlong),("ChangeTime",_ct.c_longlong),
+                  ("FileAttributes",_wt.DWORD)]
+
+    class _FileStandardInfo(_ct.Structure):
+        _fields_=[("AllocationSize",_ct.c_longlong),("EndOfFile",_ct.c_longlong),
+                  ("NumberOfLinks",_wt.DWORD),("DeletePending",_ct.c_ubyte),
+                  ("Directory",_ct.c_ubyte)]
+
+    class _FileIdInfo(_ct.Structure):
+        _fields_=[("VolumeSerialNumber",_ct.c_ulonglong),("FileId",_ct.c_ubyte*16)]
+
+    _k32=_ct.WinDLL("kernel32",use_last_error=True)
+    _create=_k32.CreateFileW
+    _create.argtypes=[_wt.LPCWSTR,_wt.DWORD,_wt.DWORD,_wt.LPVOID,_wt.DWORD,_wt.DWORD,_wt.HANDLE]
+    _create.restype=_wt.HANDLE
+    _close=_k32.CloseHandle
+    _close.argtypes=[_wt.HANDLE]
+    _close.restype=_wt.BOOL
+    _get_info=_k32.GetFileInformationByHandleEx
+    _get_info.argtypes=[_wt.HANDLE,_ct.c_int,_wt.LPVOID,_wt.DWORD]
+    _get_info.restype=_wt.BOOL
+    _get_type=_k32.GetFileType
+    _get_type.argtypes=[_wt.HANDLE]
+    _get_type.restype=_wt.DWORD
+
+    def _win_open(p, *, read):
+        # OPEN_EXISTING | FILE_FLAG_OPEN_REPARSE_POINT; no final symlink follow.
+        # Reading additionally denies new/existing write or delete sharing; the
+        # cold-backup assertion remains mandatory across the complete tree.
+        handle=_create(str(p),0x80000000 if read else 0x80,1 if read else 7,
+                       None,3,0x00200000,None)
+        if handle in (None,_ct.c_void_p(-1).value):
+            deny("Windows local file open failed; check permissions or stop writers")
+        return handle
+
+    def _win_signature(handle):
+        if _get_type(handle)!=1: # FILE_TYPE_DISK
+            deny("Only ordinary single-link disk files may be copied")
+        basic=_FileBasicInfo(); standard=_FileStandardInfo(); ident=_FileIdInfo()
+        # FILE_INFO_BY_HANDLE_CLASS: FileBasicInfo=0, FileStandardInfo=1, FileIdInfo=18.
+        for cls,obj in ((0,basic),(1,standard),(18,ident)):
+            if not _get_info(handle,cls,_ct.byref(obj),_ct.sizeof(obj)):
+                deny("Windows file identity metadata unavailable; cannot verify safely")
+        file_id=bytes(ident.FileId)
+        if (basic.FileAttributes & (0x10|0x400) or standard.Directory or
+            standard.DeletePending or standard.NumberOfLinks!=1 or standard.EndOfFile<0 or
+            not any(file_id)):
+            deny("Only ordinary single-link non-reparse files may be copied")
+        # FileIdInfo supplies the full volume serial and 128-bit file identity;
+        # FileBasicInfo provides native 100 ns LastWriteTime and ChangeTime.
+        # Never compare access time: the verification read itself can update it.
+        return (ident.VolumeSerialNumber,file_id,standard.EndOfFile,
+                basic.LastWriteTime,basic.ChangeTime,basic.CreationTime)
+
+def file_signature(p):
     no_links(p)
-    st = p.lstat()
-    if link_like(st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+    st=p.lstat()
+    if link_like(st) or not stat.S_ISREG(st.st_mode):
         deny("Only ordinary single-link files may be copied")
-    return st
+    if os.name=="nt":
+        # Native handle metadata verifies link count, type and reparse status.
+        h=_win_open(p,read=False)
+        try:return _win_signature(h)
+        finally:_close(h)
+    if st.st_nlink!=1:
+        deny("Only ordinary single-link files may be copied")
+    return signature(st)
+
+def fd_signature(fd):
+    if os.name=="nt":
+        return _win_signature(_ms.get_osfhandle(fd))
+    actual=os.fstat(fd)
+    if not stat.S_ISREG(actual.st_mode) or actual.st_nlink!=1:
+        deny("Only ordinary single-link files may be copied")
+    return signature(actual)
 
 def file_open(p, expected=None):
-    st = file_stat(p)
-    if expected is not None and signature(st) != expected:
+    sig=file_signature(p)
+    if expected is not None and sig!=expected:
         deny("Source changed during operation; stop all writers and retry in a new directory")
-    fd = os.open(p, os.O_RDONLY | getattr(os,"O_NOFOLLOW",0) | getattr(os,"O_BINARY",0))
+    if os.name=="nt":
+        no_links(p)
+        h=_win_open(p,read=True)
+        try:
+            # open_osfhandle transfers the Win32 HANDLE to the CRT descriptor.
+            fd=_ms.open_osfhandle(h,os.O_RDONLY|os.O_BINARY|getattr(os,"O_NOINHERIT",0))
+        except BaseException:
+            _close(h)
+            raise
+    else:
+        fd=os.open(p,os.O_RDONLY|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_BINARY",0))
     try:
-        actual = os.fstat(fd)
-        if not stat.S_ISREG(actual.st_mode) or actual.st_nlink != 1 or signature(actual) != signature(st):
+        actual=fd_signature(fd)
+        if actual!=sig:
             deny("Source file changed before reading")
-        return os.fdopen(fd, "rb"), signature(actual)
+        return os.fdopen(fd,"rb"),actual
     except BaseException:
         os.close(fd)
         raise
@@ -115,8 +204,9 @@ def read_json(p, limit=MAX_MANIFEST, *, private=True):
     f, sig = file_open(p)
     with f:
         raw = f.read(limit+1)
-        if len(raw) > limit or signature(os.fstat(f.fileno())) != sig:
+        if len(raw) > limit or fd_signature(f.fileno()) != sig:
             deny("Metadata too large or changed during reading")
+    if file_signature(p)!=sig:deny("Metadata path changed after reading")
     def unique(pairs):
         result={}
         for key,value in pairs:
@@ -151,7 +241,7 @@ def safe_local_ref(root, v, *, missing_ok=False):
     if missing_ok and not p.exists():
         return p
     verify_private(p)
-    file_stat(p)
+    file_signature(p)
     return p
 
 def gateway_metadata(root):
@@ -224,9 +314,9 @@ def scan(root,max_bytes):
                 dirs.append(rel)
                 walk(child,rel+"/")
             else:
-                st=file_stat(child)
-                files[rel]=signature(st)
-                total+=st.st_size
+                sig=file_signature(child)
+                files[rel]=sig
+                total+=sig[2]
                 if total>max_bytes:deny("Snapshot size exceeds configured limit")
     walk(root)
     return dirs,files,total
@@ -247,7 +337,7 @@ def stream_digest(src, expected, dest=None):
                 if n>expected[2]:deny("Source grew during read")
                 h.update(chunk)
                 if out is not None:out.write(chunk)
-            if n!=expected[2] or signature(os.fstat(f.fileno()))!=sig:
+            if n!=expected[2] or fd_signature(f.fileno())!=sig:
                 deny("Source changed during read; stop all writers")
         if dest is None:stream()
         else:
@@ -255,7 +345,7 @@ def stream_digest(src, expected, dest=None):
                 stream(out)
                 out.flush()
                 os.fsync(out.fileno())
-    if signature(file_stat(src))!=sig:deny("Source changed after reading")
+    if file_signature(src)!=sig:deny("Source changed after reading")
     return h.hexdigest()
 
 def max_bytes(mib):

@@ -94,6 +94,40 @@ class MaintenanceTests(unittest.TestCase):
                 m.backup(self.root,self.snap,stopped=True,apply=True)
         self.assertFalse(self.snap.exists())
 
+    def test_handle_identity_matches_path_and_replacement_refused(self):
+        # Real file identity regression: on NTFS path and fd stat have had
+        # incompatible metadata; both now use native handle queries.
+        self.setup_gateway()
+        path=self.root/"read.token"
+        expected=m.file_signature(path)
+        f,actual=m.file_open(path,expected)
+        with f:
+            self.assertEqual(expected,actual)
+            self.assertEqual(actual,m.fd_signature(f.fileno()))
+            data=f.read()
+            self.assertEqual(m.fd_signature(f.fileno()),expected)
+        self.assertEqual(m.file_signature(path),expected)
+        replacement=self.root/"replacement"
+        replacement.write_bytes(data)
+        previous=path.stat()
+        os.utime(replacement,ns=(previous.st_atime_ns,previous.st_mtime_ns))
+        replacement.replace(path)
+        with self.assertRaises(m.MaintenanceError):m.file_open(path,expected)
+
+    @unittest.skipUnless(os.name=="nt","Native Win32 HANDLE regression")
+    def test_windows_file_identity_does_not_compare_crt_fstat(self):
+        self.setup_gateway()
+        path=self.root/"read.token"
+        expected=m.file_signature(path)
+        self.assertEqual(len(expected[1]),16) # full FILE_ID_INFO
+        with patch.object(m.os,"fstat",side_effect=AssertionError("CRT fstat must not supply Windows identity")):
+            f,actual=m.file_open(path,expected)
+            with f:
+                self.assertEqual(actual,m.fd_signature(f.fileno()))
+                f.read()
+                self.assertEqual(actual,m.fd_signature(f.fileno()))
+        self.assertEqual(m.file_signature(path),expected)
+
     def test_external_token_path_denied(self):
         self.setup_gateway()
         p=self.root/"config.json"
