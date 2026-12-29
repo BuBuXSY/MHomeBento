@@ -6,6 +6,7 @@ rather than chmod. No ACL is changed on an existing path.
 import os
 from pathlib import Path
 import stat
+import re
 import subprocess
 
 class PrivateFileError(Exception):pass
@@ -14,18 +15,18 @@ _WIN_CHECK = r"""
 $ErrorActionPreference='Stop'
 $p=$env:MHOME_PRIVATE_PATH
 $item=Get-Item -LiteralPath $p -Force
-if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'reparse' }
+if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'reparse' }
 if (($env:MHOME_PRIVATE_KIND -eq 'directory') -ne $item.PSIsContainer) { throw 'wrong type' }
-$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+$sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User
 $acl=Get-Acl -LiteralPath $p
-$owner=$acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+$owner=$acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
 $allowed=@($sid.Value,'S-1-5-18','S-1-5-32-544')
 if ($owner -notin $allowed) { throw 'owner' }
-$rules=$acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
+$rules=$acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])
 if ($null -eq $rules -or $rules.Count -eq 0) { throw 'no dacl rules' }
 $ownerAccess=$false
 foreach ($r in $rules) {
-  if ($r.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow) {
+  if ($r.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow) {
     if ($r.IdentityReference.Value -notin $allowed) { throw 'broad acl' }
     if ($r.IdentityReference.Value -eq $sid.Value) { $ownerAccess=$true }
   }
@@ -37,16 +38,16 @@ _WIN_CREATE = r"""
 $ErrorActionPreference='Stop'
 $p=$env:MHOME_PRIVATE_PATH
 if (Test-Path -LiteralPath $p) { throw 'exists' }
-$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
-$acl=New-Object Security.AccessControl.DirectorySecurity
+$sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl=[System.Security.AccessControl.DirectorySecurity]::new()
 $acl.SetOwner($sid)
 $acl.SetAccessRuleProtection($true,$false)
-$inherit=[Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'
-$prop=[Security.AccessControl.PropagationFlags]::None
-$access=[Security.AccessControl.AccessControlType]::Allow
-$rule=[Security.AccessControl.FileSystemAccessRule]::new($sid,[Security.AccessControl.FileSystemRights]::FullControl,$inherit,$prop,$access)
+$inherit=[System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'
+$prop=[System.Security.AccessControl.PropagationFlags]::None
+$access=[System.Security.AccessControl.AccessControlType]::Allow
+$rule=[System.Security.AccessControl.FileSystemAccessRule]::new($sid,[System.Security.AccessControl.FileSystemRights]::FullControl,$inherit,$prop,$access)
 $acl.AddAccessRule($rule)
-[IO.Directory]::CreateDirectory($p,$acl) | Out-Null
+[System.IO.Directory]::CreateDirectory($p,$acl) | Out-Null
 Write-Output 'MHOME_PRIVATE_OK'
 """
 
@@ -57,11 +58,16 @@ def _windows(script,path,kind):
     if not systemroot:raise PrivateFileError("Windows SystemRoot unavailable")
     exe=Path(systemroot)/"System32"/"WindowsPowerShell"/"v1.0"/"powershell.exe"
     env=dict(os.environ,MHOME_PRIVATE_PATH=str(p),MHOME_PRIVATE_KIND=kind)
+    # A sanitized phase/reason helps diagnose Windows failures without leaking paths.
+    phase="create directory" if script==_WIN_CREATE else "verify ACL"
+    wrapped="try {\n"+script+"\n} catch { [Console]::Error.WriteLine('MHOME_PRIVATE_ERR:' + $_.Exception.GetType().Name + ':' + $_.FullyQualifiedErrorId); exit 1 }"
     try:
-        r=subprocess.run([str(exe),"-NoProfile","-NonInteractive","-Command",script],env=env,capture_output=True,text=True,timeout=15)
+        r=subprocess.run([str(exe),"-NoProfile","-NonInteractive","-Command",wrapped],env=env,capture_output=True,text=True,timeout=15)
     except (OSError,subprocess.TimeoutExpired):raise PrivateFileError("Windows private ACL verification unavailable") from None
     if r.returncode!=0 or r.stdout.strip()!="MHOME_PRIVATE_OK":
-        raise PrivateFileError("Windows owner/access ACL insufficient; use a dedicated private configuration directory")
+        match=re.search(r"MHOME_PRIVATE_ERR:([A-Za-z0-9_]+):([A-Za-z0-9_, .-]+)",r.stderr)
+        code=(match.group(1)+":"+match.group(2)[:80]) if match else "unexpected return"
+        raise PrivateFileError("Windows private path "+phase+" failed ("+code+"); use a dedicated private configuration directory")
 
 def verify_private(path,*,directory=False):
     p=Path(path)
