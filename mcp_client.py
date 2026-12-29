@@ -23,7 +23,7 @@ class ReadLink:
         u=parse.urlsplit(url)
         if (u.scheme not in {"http","https"} or not u.hostname or u.username is not None or u.password is not None
                 or u.path!="/mcp" or u.query or u.fragment):
-            raise LinkError("Use an exact HTTP(S) MCP endpoint, without embedded credentials or query")
+            raise LinkError("Use an exact HTTP(S) MCP endpoint ending in /mcp (no embedded credentials, query or fragment)")
         if u.scheme=="http" and u.hostname not in {"localhost","127.0.0.1","::1"}:
             raise LinkError("Remote MCP requires trusted HTTPS")
         if u.port is not None and not 1<=u.port<=65535:raise LinkError("Invalid endpoint port")

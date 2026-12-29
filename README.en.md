@@ -200,3 +200,5 @@ python3 -m unittest -v
 MCP SDK handshake, mocked HA and MIoT transports, mocked cloud upstream, authentication and dashboard routes are tested. Public MIoT specification retrieval and the actual community server's tool discovery were verified without private credentials. Actual OpenWrt architecture, Muse, and real homes still require owner-authorized acceptance testing. Not a full replacement for the Mi Home app.
 
 Original MHomeBento source: MIT. Optional separately installed third-party programs retain their respective licenses; see upstream links in the Chinese README.
+
+🐾 **Pilot diagnostics:** use wizard `--port 9272` for a second household's exact loopback Host/Origin; coverage groups unsupported categories and models; audit reports read-only diagnostic reasons. See [community onboarding](COMMUNITY_CLOUD.md).

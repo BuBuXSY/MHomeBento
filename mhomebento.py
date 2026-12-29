@@ -698,6 +698,7 @@ class Gateway:
                       "miot_lan":"Experimental local MIoT: exact model and property mapping; extended sensor/purifier/humidifier entries read-only; no BLE/Zigbee bridge.",
                       "mijia_cloud":"Community cloud adapter: strictly read-only; upstream authorization and exact identity required.",
                       "community_cloud":"Independent community cloud provider: only selected exact home and device identity, read-only; physical control not verified."}
+        observed={}
         try:
             observed=self.read_device(d)
             status=next(k for k,v in page_status([observed]).items() if v)
@@ -705,13 +706,16 @@ class Gateway:
         except (Rejected,ValueError,TypeError,AttributeError):
             status="unavailable";caps={}
         permitted=self.entry(d,role)["allowed_ops"]
-        return {"device":self.entry(d,role),"read_status":status,
+        report={"device":self.entry(d,role),"read_status":status,
                 "backend_limit":restrictions[self.kind],
                 "detected_operations":caps,"currently_verified_operations":self.scoped_caps(d,observed,role) if status=="reported" and permitted else {},
                 "configured_but_not_detected":sorted(set(permitted)-set(caps)),
                 "write_access":bool(permitted),
                 "physical_verification":False,
                 "note":"Capability/state evidence only, not an action or guarantee. Never treat an unavailable or unknown device as off."}
+        if self.kind=="community_cloud":
+            report["read_diagnostics"]=observed.get("read_diagnostics",{"reason":"unavailable_or_query_failed","counts":{}})
+        return report
 
     def check_value(self,d,op,v):
         if not isinstance(op,str) or op not in d.get("allowed_ops",[]): raise Rejected("Operation not enrolled")

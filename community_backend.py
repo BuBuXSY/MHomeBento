@@ -4,6 +4,8 @@ Owner performs upstream authentication themselves. This module never logs in,
 imports upstream code, reads credential contents, or proxies arbitrary tools.
 """
 import asyncio
+from collections import Counter
+from functools import lru_cache
 import hashlib
 import json
 import math
@@ -39,8 +41,36 @@ PROPS = {
 METRICS = {
     "temperature": "temperature", "relative-humidity": "humidity",
     "battery-level": "battery_level", "pm2.5-density": "pm25",
+    "brightness":"brightness_percent", "current-position":"position_percent",
+    "target-temperature":"target_temperature", "color-temperature":"color_temperature_kelvin",
 }
 MAX_RESULT = 512 * 1024
+METRIC_UNITS = {"temperature":{"celsius","°C"},"relative-humidity":{"percentage","%"},
+                "battery-level":{"percentage","%"},"pm2.5-density":{"ug/m3","µg/m³"},
+                "brightness":{"percentage","%"},"current-position":{"percentage","%"},
+                "target-temperature":{"celsius","°C"},"color-temperature":{"kelvin","K"}}
+
+@lru_cache(maxsize=128)
+def public_spec_metadata(urn):
+    from miot_spec import fetch, inspect_spec
+    return inspect_spec(fetch(urn), extended_read=True)["properties"]
+
+def public_numeric_metadata(urn, prop, key):
+    """Verify flattened property against the exact public MIoT spec and tuple."""
+    method = prop["method"]
+    hits = [x for x in public_spec_metadata(urn) if x["siid"] == method["siid"]
+            and x["piid"] == method["piid"] and x["property"] == key]
+    if len(hits) != 1:
+        return None
+    source = hits[0]
+    fmt = source.get("format")
+    if not isinstance(fmt,str) or not (fmt == prop.get("type") or
+          (prop.get("type") in {"int","uint"} and fmt.startswith(prop["type"]))):
+        return None
+    if source.get("range") != prop.get("range"):
+        return None
+    unit = source.get("unit")
+    return unit if isinstance(unit,str) and unit in METRIC_UNITS.get(key,set()) else None
 
 
 def safe_label(value, fallback):
@@ -87,6 +117,7 @@ def catalog_coverage(raw, home):
               "invalid_identity": 0, "outside_selected_home": 0,
               "unknown_home": 0, "invalid_row": 0}
     categories = {}
+    unsupported_categories, unsupported_models = Counter(), Counter()
     online = 0
     for x in raw:
         if not isinstance(x, dict):
@@ -110,6 +141,11 @@ def catalog_coverage(raw, home):
         if kind not in PROPS:
             counts["unsupported_category"] += 1
             categories["unsupported"] = categories.get("unsupported", 0) + 1
+            # Public specification category and manufacturer model only. Never
+            # emit device IDs, serial numbers, user labels or raw spec URNs.
+            unsupported_categories[category if len(category) <= 48 else "other"] += 1
+            public_model = model if re.fullmatch(r"[a-zA-Z0-9_-]{1,32}(?:\.[a-zA-Z0-9_-]{1,32}){2,4}", model) else "other"
+            unsupported_models[public_model] += 1
             continue
         counts["supported_candidates"] += 1
         categories[category] = categories.get(category, 0) + 1
@@ -124,6 +160,8 @@ def catalog_coverage(raw, home):
         })
     report = {"returned_rows": len(raw), "counts": counts,
               "candidate_categories": categories, "candidates_reported_online": online,
+              "unsupported_categories": dict(sorted(unsupported_categories.items())),
+              "unsupported_models": dict(sorted(unsupported_models.items())),
               "selected_home_rows": counts["supported_candidates"] + counts["unsupported_category"] + counts["invalid_identity"],
               "independent_cloud_control_verified": False,
               "physical_verification": False,
@@ -261,12 +299,15 @@ class MijiaProvider:
                 raise BridgeError("Provider specification identity not verified")
             entries = spec["properties"]
             verified = {}
+            failures = Counter()
+            public_fetch_failed = False
             for key in PROPS[d["kind"]]:
                 # The provider flattens services, and suffixes duplicate property names.
                 # Refuse even a single exact match if a suffixed sibling exists.
                 related = [p for p in entries if isinstance(p,dict) and isinstance(p.get("name"),str)
                            and (p["name"] == key or p["name"].startswith(key+"_") or p["name"].startswith(key+"-"))]
                 if len(related) != 1 or related[0]["name"] != key:
+                    failures["missing_or_ambiguous_property"] += 1
                     continue
                 prop = related[0]
                 if prop.get("rw") not in ("r","rw") or not isinstance(prop.get("method"),dict):
@@ -276,17 +317,25 @@ class MijiaProvider:
                     continue
                 if key == "on" and prop.get("type") == "bool":
                     verified[key] = prop
-                # v5.0.0 currently omits units in flattened specs. Never infer units
-                # from a property name; only future explicit known-unit data passes.
+                # v5.0.0 omits units in flattened specs. Never infer them from
+                # the name: match explicit metadata or the exact public tuple.
                 elif key in METRICS and prop.get("type") in ("int","uint","float"):
-                    units = {"temperature":{"celsius","°C"},"relative-humidity":{"percentage","%"},
-                             "battery-level":{"percentage","%"},"pm2.5-density":{"ug/m3","µg/m³"}}
                     bounds=prop.get("range")
-                    if (prop.get("unit") in units.get(key,set()) and isinstance(bounds,list) and len(bounds) == 3
+                    unit = prop.get("unit")
+                    if unit is None and not public_fetch_failed:
+                        try:
+                            unit = public_numeric_metadata(d["spec_type"], prop, key)
+                        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                            unit = None
+                            public_fetch_failed = True
+                    if (isinstance(unit,str) and unit in METRIC_UNITS.get(key,set()) and isinstance(bounds,list) and len(bounds) == 3
                         and all(type(b) in (int,float) and math.isfinite(b) for b in bounds) and bounds[0] <= bounds[1] and bounds[2] > 0):
                         verified[key] = prop
+                    else:
+                        failures["unverified_numeric_metadata"] += 1
             if not verified:
-                return {"state":"unknown","attributes":{},"source":"community_provider_read_only"}
+                return {"state":"unknown","attributes":{},"source":"community_provider_read_only",
+                        "read_diagnostics":{"reason":"no_verified_property","counts":dict(failures)}}
             props = self.call("get_device_properties", {"did":d["community_did"], "prop_names":list(verified)})
             if not isinstance(props, dict):
                 raise BridgeError("Unexpected provider properties")
@@ -301,7 +350,13 @@ class MijiaProvider:
                             attributes[METRICS[key]] = v
                     except OverflowError:
                         pass
-            return {"state":state, "attributes":attributes, "source":"community_provider_read_only"}
+            # A verified numeric observation is a reported measurement, not a
+            # power state. Never convert it to on/off.
+            if state == "unknown" and attributes:
+                state = "measurement"
+            return {"state":state, "attributes":attributes, "source":"community_provider_read_only",
+                    "read_diagnostics":{"reason":"reported" if state != "unknown" else "no_valid_value",
+                                        "counts":dict(failures)}}
 
     def set(self, d, op, value):
         raise BridgeError("Community provider does not verify ownership; writes disabled")
