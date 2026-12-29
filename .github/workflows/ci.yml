@@ -53,7 +53,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        # Pin supported native Apple Silicon image while latest runner repeatedly fails to start.
+        os: [macos-15, windows-latest]
     runs-on: ${{ matrix.os }}
     env:
       PYTHONUTF8: '1'
