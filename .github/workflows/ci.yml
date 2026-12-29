@@ -21,7 +21,7 @@ jobs:
         run: python -m pip install -r requirements-test.txt -r requirements-miot.txt
       - name: Compile and test without real accounts or appliances
         run: |
-          python -m py_compile mhomebento.py mcp_client.py miot_spec.py cloud_bridge.py
+          python -m py_compile mhomebento.py mcp_client.py mhome.py miot_spec.py cloud_bridge.py
           python -m unittest -v
           sh -n install.sh doctor.sh examples/mhomebento.procd
           node --check web/app.js
@@ -35,6 +35,8 @@ jobs:
           python "$DEST/mhomebento.py" check --config "$DEST/config/config.json"
           ! sh install.sh --prefix "$DEST" --apply
           python "$DEST/mhomebento.py" probe --config "$DEST/config/config.json" --kind light --limit 1
+          python "$DEST/mhome.py" --help
+          python "$DEST/mcp_client.py" --help
           export STAGE="$DEST-next"
           sh install.sh --prefix "$STAGE" --code-only
           test ! -e "$STAGE"

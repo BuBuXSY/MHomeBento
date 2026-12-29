@@ -18,7 +18,7 @@ async function fetch(url,opts){
   assert.ok(["get_gateway_info","list_rooms","list_scenes","get_home_snapshot"].includes(name));
   requests.push({name,args});
   if(fail)return {ok:false};
-  const x=name==="get_gateway_info"?{backend:"demo",simulated:true,version:"0.5.0"}:
+  const x=name==="get_gateway_info"?{backend:"demo",simulated:true,version:"0.6.0"}:
     name==="list_rooms"?{rooms:[{room:"Study",devices:12}]}:name==="list_scenes"?{scenes:[]}:
     args.offset===2?{...report,next_offset:null}:report;
   if(deferred&&name==="get_home_snapshot")await deferred.promise;
@@ -29,7 +29,7 @@ vm.runInContext(fs.readFileSync("web/app.js","utf8"),context);
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 (async()=>{
   nodes.token.value="not-a-real-token";nodes.login.trigger("submit");await flush();
-  assert.match(nodes.backend.textContent,/0\.5\.0/);assert.equal(nodes.count.textContent,"3");
+  assert.match(nodes.backend.textContent,/0\.6\.0/);assert.equal(nodes.count.textContent,"3");
   assert.equal(nodes.devices.children.length,1);assert.match(nodes.health.textContent,/已报告 1/);
   nodes.next.trigger("click");await flush();assert.deepEqual(requests.at(-1).args,{offset:2,limit:10});
   assert.equal(nodes.next.disabled,true);assert.equal(nodes.prev.disabled,false);

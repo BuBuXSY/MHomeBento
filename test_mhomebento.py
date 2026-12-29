@@ -147,7 +147,7 @@ class GatewayTests(unittest.TestCase):
         module=types.ModuleType("miio.miot_device");module.MiotDevice=MagicMock(return_value=fake)
         package=types.ModuleType("miio")
         h.write_new(self.root/"device.token","a"*32)
-        self.c.update(backend="miot_lan",devices=[{"id":"lamp","name":"测试灯","room":"test","kind":"light","allowed_ops":["power"],"ip":"192.168.1.22","model":"xiaomi.light.example","power_property":[2,1],"device_token_file":"device.token"}])
+        self.c.update(backend="miot_lan",experimental_mi_home=True,devices=[{"id":"lamp","name":"测试灯","room":"test","kind":"light","allowed_ops":["power"],"ip":"192.168.1.22","model":"xiaomi.light.example","power_property":[2,1],"device_token_file":"device.token"}])
         with patch.dict(sys.modules,{"miio":package,"miio.miot_device":module}):
             g=h.Gateway(self.c,self.root)
             self.assertEqual(g.backend.read(g.devices["lamp"])["state"],"off")
@@ -166,7 +166,7 @@ class RealLibraryAdapterTests(unittest.TestCase):
             root=Path(t);h.init(root)
             h.write_new(root/"device.token","a"*32)
             c=json.loads((root/"config.json").read_text())
-            c.update(backend="miot_lan",allow_writes=True,devices=[{"id":"lamp","name":"测试灯","room":"测试","kind":"light","allowed_ops":["power"],"ip":"192.168.1.22","model":"xiaomi.light.example","power_property":[2,1],"device_token_file":"device.token"}])
+            c.update(backend="miot_lan",experimental_mi_home=True,allow_writes=True,devices=[{"id":"lamp","name":"测试灯","room":"测试","kind":"light","allowed_ops":["power"],"ip":"192.168.1.22","model":"xiaomi.light.example","power_property":[2,1],"device_token_file":"device.token"}])
             state={"power":False,"brightness":25}
             c["devices"][0]["allowed_ops"].append("brightness")
             c["devices"][0]["miot_properties"]={"brightness":{"siid":2,"piid":2,"minimum":1,"maximum":100,"step":1}}
@@ -193,7 +193,7 @@ class RealLibraryAdapterTests(unittest.TestCase):
                 self.assertEqual(out["status"],"state_matches");self.assertEqual(state["brightness"],70)
 
 class FakeHA(BaseHTTPRequestHandler):
-    state="off"; calls=[]
+    state="off"; calls=[]; members=[{"entity_id":"light.lamp","name":"米家台灯","room":"书房","ha_device_id":"a"*32},{"entity_id":"lock.secret","name":"锁","room":"玄关"}]
     def log_message(self,*args):pass
     def send_json(self,obj):
         b=json.dumps(obj).encode();self.send_response(200);self.send_header("Content-Type","application/json");self.send_header("Content-Length",str(len(b)));self.end_headers();self.wfile.write(b)
@@ -208,7 +208,7 @@ class FakeHA(BaseHTTPRequestHandler):
         if self.path=="/api/template":
             req=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             if req!={"template":h.MIHOME_DIRECTORY_TEMPLATE}:self.send_error(403);return
-            self.send_json([{"entity_id":"light.lamp","name":"米家台灯","room":"书房"},{"entity_id":"lock.secret","name":"锁","room":"玄关"}]);return
+            self.send_json(type(self).members);return
         if self.path!="/api/services/light/turn_on":self.send_error(403);return
         type(self).calls.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
         type(self).state="on";self.send_json([])
@@ -218,12 +218,12 @@ class HTTPTests(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         root=Path(self.temp.name);h.init(root)
         c=json.loads((root/"config.json").read_text());c["allow_writes"]=True
-        self.ha=HTTPServer(("127.0.0.1",0),FakeHA);FakeHA.calls=[];FakeHA.state="off"
+        self.ha=HTTPServer(("127.0.0.1",0),FakeHA);FakeHA.calls=[];FakeHA.state="off";FakeHA.members=[{"entity_id":"light.lamp","name":"米家台灯","room":"书房","ha_device_id":"a"*32},{"entity_id":"lock.secret","name":"锁","room":"玄关"}]
         threading.Thread(target=self.ha.serve_forever,daemon=True).start()
         self.addCleanup(self.ha.server_close);self.addCleanup(self.ha.shutdown)
         h.write_new(root/"ha.token","test-ha-token")
         c.update(backend="ha",ha_url=f"http://127.0.0.1:{self.ha.server_port}",ha_token_file="ha.token",
-            devices=[{"id":"lamp","name":"测试灯","room":"客厅","kind":"light","entity_id":"light.lamp","allowed_ops":["power","brightness"]}])
+            devices=[{"id":"lamp","name":"测试灯","room":"客厅","kind":"light","entity_id":"light.lamp","ha_device_id":"a"*32,"allowed_ops":["power","brightness"]}])
         self.server=HTTPServer(("127.0.0.1",0),h.Handler)
         self.host=f"127.0.0.1:{self.server.server_port}";c["allowed_hosts"]=[self.host]
         self.server.gateway=h.Gateway(c,root)
@@ -269,8 +269,40 @@ class HTTPTests(unittest.TestCase):
         cand=g.backend.discover()
         self.assertEqual([x["entity_id"] for x in cand],["light.lamp"])
         self.assertEqual(cand[0]["room"],"书房")
-        self.assertEqual([x["entity_id"] for x in g.backend.discover(True)],["light.lamp","sensor.unenrolled"])
+        with self.assertRaises(h.Rejected):g.backend.discover(True)
         self.assertTrue(all(x["allowed_ops"]==[] for x in cand))
+        self.assertEqual(FakeHA.calls,[])
+    def test_non_xiaomi_entity_never_read_or_write(self):
+        g=self.server.gateway
+        # It may be present in HA but is not in the official Xiaomi integration.
+        g.devices["lamp"]["entity_id"]="light.unenrolled"
+        with self.assertRaises(h.Rejected):g.read_device(g.devices["lamp"])
+        with self.assertRaises(h.Rejected):g.tool("set_device",{"device_id":"lamp","operation":"power","value":True},"control")
+        self.assertEqual(FakeHA.calls,[])
+    def test_removed_membership_blocks_write_even_with_read_cache(self):
+        g=self.server.gateway
+        self.assertEqual(g.read_device(g.devices["lamp"])["state"],"off")
+        FakeHA.members=[]
+        with self.assertRaises(h.Rejected):g.tool("set_device",{"device_id":"lamp","operation":"power","value":True},"control")
+        self.assertEqual(FakeHA.calls,[])
+    def test_changed_registry_binding_blocks_write(self):
+        g=self.server.gateway
+        self.assertEqual(g.read_device(g.devices["lamp"])["state"],"off")
+        FakeHA.members[0]["ha_device_id"]="b"*32
+        with self.assertRaises(h.Rejected):g.tool("set_device",{"device_id":"lamp","operation":"power","value":True},"control")
+        self.assertEqual(FakeHA.calls,[])
+    def test_legacy_unbound_enrollment_is_read_only(self):
+        g=self.server.gateway
+        g.devices["lamp"].pop("ha_device_id")
+        r=g.tool("get_device_compatibility",{"device_id":"lamp"},"control")
+        self.assertIn("power",r["detected_operations"])
+        self.assertEqual(r["currently_verified_operations"],{})
+        with self.assertRaises(h.Rejected):g.tool("set_device",{"device_id":"lamp","operation":"power","value":True},"control")
+        self.assertEqual(FakeHA.calls,[])
+    def test_directory_failure_not_replaced_with_all_ha(self):
+        g=self.server.gateway
+        FakeHA.members=None
+        with self.assertRaises(h.Rejected):g.read_device(g.devices["lamp"])
         self.assertEqual(FakeHA.calls,[])
     def test_sdk_e2e(self):
         from mcp import ClientSession

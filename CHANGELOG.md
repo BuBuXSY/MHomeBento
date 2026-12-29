@@ -1,5 +1,11 @@
 # 📝 Changelog
 
+## 0.6.0
+- Mi Home-only terminal `mhome.py`: interactive read menu, room/device lookup, state, compatibility, scenes, JSON and foreground-only confirmed manual controls.
+- Official Xiaomi Home integration provenance must be verified before reading; recheck membership and reviewed HA device registry binding before writes. Unbound legacy HA entries are read-only; other HA integrations are rejected.
+- Historical experimental LAN/cloud backends require explicit opt-in; no unrelated protocol expansion, no restricted SDK or impersonated OAuth.
+- Chinese/English docs, CLI, installation and security regression tests.
+
 ## 0.5.0
 - POSIX read-only MCP connection checker and stdio-to-Streamable-HTTP bridge, explicit HTTPS/loopback policy, separate read token, no redirects or write passthrough.
 - Per-enrollment device compatibility, reported/unavailable/unknown distinction, backend specific page limits and dashboard variable-size paging.

@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""MHomeBento terminal: use the same authenticated Mi Home MCP gateway as AI clients."""
+import argparse
+import json
+import sys
+import unicodedata
+from pathlib import Path
+from mcp_client import LinkError, ReadLink
+from mhomebento import VERSIONS, OPS
+
+OPERATIONS=sorted(set().union(*OPS.values()))
+ICON={"light":"💡","fan":"🌀","climate":"❄️","sensor":"🌡️","binary_sensor":"📟","vacuum":"🤖","cover":"🪟","humidifier":"💧","media_player":"🎵"}
+READ_COMMANDS={"home":"get_gateway_info","rooms":"list_rooms","devices":"find_devices",
+               "state":"get_device_state","compat":"get_device_compatibility","scenes":"list_scenes"}
+def safe(value):
+    """Untrusted names/states cannot emit terminal escape sequences or control lines."""
+    return "".join(ch if unicodedata.category(ch) not in {"Cc","Cf","Cs"} else "�" for ch in str(value))[:180]
+
+def pretty(command,data):
+    if command=="home":
+        return "\n".join(["🏠 MHomeBento "+safe(data.get("version","?")),
+            "🔗 "+safe(data.get("backend","?"))+" · "+safe(data.get("scope","?")),
+            "🔒 "+safe(data.get("mode","?")),
+            "📦 "+safe(data.get("devices",0))+" 台已登记设备 · "+safe(data.get("rooms",0))+" 个房间 · "+safe(data.get("scenes",0))+" 个固定场景",
+            "ℹ️ 配置概要，不代表所有设备在线。"])
+    if command=="rooms":
+        lines=["🏡 已登记房间"]
+        lines += ["  "+safe(r.get("room","?"))+" · "+safe(r.get("devices",0))+" 台" for r in data.get("rooms",[])]
+    elif command=="devices":
+        lines=["🎛️ 已登记设备（精确 ID）"]
+        lines += ["  "+ICON.get(d.get("kind"),"📦")+" "+safe(d.get("name","?"))+"｜"+safe(d.get("room","?"))+"｜"+safe(d.get("id","?")) for d in data.get("devices",[])]
+    elif command=="scenes":
+        lines=["🎬 已登记固定场景"]
+        lines += ["  "+safe(s.get("name","?"))+"｜"+safe(s.get("id","?"))+" · "+safe(s.get("action_count",0))+" 项" for s in data.get("scenes",[])]
+    elif command=="state":
+        lines=["📡 "+safe(data.get("device",{}).get("name","?"))+" · "+safe(data.get("state","unknown"))]
+        lines += ["  "+safe(k)+": "+safe(v) for k,v in data.get("attributes",{}).items()]
+        lines += ["ℹ️ 设备回执，不代表独立物理验证。"]
+    elif command=="compat":
+        lines=["🧩 "+safe(data.get("device",{}).get("name","?"))+" · "+safe(data.get("read_status","unknown")),
+               "  "+safe(data.get("backend_limit","")),
+               "  检测能力："+safe(", ".join(data.get("detected_operations",{})) or "无已验证控制能力"),
+               "  当前授权可验证操作："+safe(", ".join(data.get("currently_verified_operations",{})) or "无"),
+               "ℹ️ 未知/不可用绝不等于关闭。"]
+    else:raise LinkError("Unknown terminal command")
+    if len(lines)==1:lines.append("  暂无记录")
+    return "\n".join(lines)
+
+def read_command(link,command,args):
+    if command not in READ_COMMANDS:raise LinkError("Unknown terminal command")
+    return link.decode_tool(link.remote_tool(READ_COMMANDS[command],args))
+
+class ManualControlLink(ReadLink):
+    """Only for foreground terminal confirmation. Never available to stdio bridge."""
+    def check_manual(self):
+        init=self.rpc("initialize",{"protocolVersion":VERSIONS[0],"capabilities":{},"clientInfo":{"name":"MHomeBento-terminal","version":"0.6.0"}})
+        if init.get("protocolVersion") not in VERSIONS or init.get("serverInfo",{}).get("name")!="MHomeBento":
+            raise LinkError("Endpoint is not MHomeBento")
+        self.protocol=init["protocolVersion"]
+        self.send({"jsonrpc":"2.0","method":"notifications/initialized"})
+        info=self.decode_tool(self.remote_tool("get_gateway_info"))
+        if info.get("mode")!="control" or info.get("scope") not in {"xiaomi_home_only","simulation"}:
+            raise LinkError("Manual control requires the separately authorized control token and official Xiaomi Home or demo scope")
+        tools=self.rpc("tools/list").get("tools",[])
+        if not any(isinstance(x,dict) and x.get("name")=="set_device" for x in tools):
+            raise LinkError("Gateway has no authorized set_device")
+        return info
+    def control_once(self,device,operation,value,confirm):
+        self.check_manual()
+        report=self.decode_tool(self.remote_tool("get_device_compatibility",{"device_id":device}))
+        target=report.get("device",{})
+        cap=report.get("currently_verified_operations",{}).get(operation)
+        if target.get("id")!=device or report.get("read_status")!="reported" or not isinstance(cap,dict):
+            raise LinkError("Exact device/operation not currently verified; no action")
+        if cap.get("type")=="boolean":
+            valid=type(value) is bool and ("const" not in cap or value is cap["const"])
+        elif cap.get("type")=="integer":
+            valid=type(value) is int and cap["minimum"]<=value<=cap["maximum"] and not (value-cap["minimum"])%cap.get("step",1)
+        else:valid=False
+        if not valid:raise LinkError("Value outside verified device constraints; no action")
+        prompt=f"⚠️ {safe(target.get('room'))} / {safe(target.get('name'))} [{safe(device)}] · {safe(operation)} = {safe(value)}"
+        if not confirm(prompt):return {"status":"cancelled","message":"No command sent"}
+        # Do not retry, even on transport error. Gateway revalidates identity and current capability.
+        return self.decode_tool(self.rpc("tools/call",{"name":"set_device","arguments":{"device_id":device,"operation":operation,"value":value}}))
+
+def menu(link):
+    if not sys.stdin.isatty():raise LinkError("Interactive menu requires a terminal; use a read subcommand instead")
+    print(pretty("home",read_command(link,"home",{})))
+    while True:
+        print("\n🏠 米家终端｜1 房间  2 设备  3 状态  4 能力  5 场景  0 退出")
+        choice=input("选择：").strip()
+        if choice=="0":return
+        cmd={"1":"rooms","2":"devices","3":"state","4":"compat","5":"scenes"}.get(choice)
+        if not cmd:print("请选择 0–5");continue
+        args={}
+        if cmd=="devices":
+            room=input("房间（回车全部）：").strip()
+            if room:args["room"]=room
+        if cmd in {"state","compat"}:args["device_id"]=input("精确设备 ID：").strip()
+        try:print(pretty(cmd,read_command(link,cmd,args)))
+        except LinkError:print("⚠️ 读取失败，请检查设备或网关；没有发送控制命令。")
+
+def main():
+    p=argparse.ArgumentParser(description="🏠 MHomeBento · 米家终端（默认只读）")
+    p.add_argument("--url",default="http://127.0.0.1:9271/mcp")
+    p.add_argument("--token-file",type=Path,default=Path("./config/read.token"))
+    p.add_argument("--json",action="store_true",help="机器可读输出；菜单除外")
+    sub=p.add_subparsers(dest="command",required=True)
+    for name in ("home","rooms","scenes","menu"):sub.add_parser(name)
+    d=sub.add_parser("devices");d.add_argument("--room");d.add_argument("--name");d.add_argument("--kind",choices=sorted(ICON))
+    for name in ("state","compat"):sub.add_parser(name).add_argument("device")
+    s=sub.add_parser("set",help="仅现场用户手动控制；单独控制凭证、终端确认")
+    s.add_argument("device");s.add_argument("operation",choices=OPERATIONS);s.add_argument("value",help="JSON boolean or integer")
+    s.add_argument("--control-token-file",type=Path,required=True)
+    a=p.parse_args()
+    try:
+        if a.command=="set":
+            if not sys.stdin.isatty() or not sys.stdout.isatty():raise LinkError("Manual control requires an interactive terminal; no automatic confirmation")
+            value=json.loads(a.value)
+            if type(value) not in {bool,int}:raise LinkError("Use JSON true/false or an integer")
+            link=ManualControlLink(a.url,a.control_token_file)
+            def confirm(prompt):
+                print(prompt);return input("确认执行请输入 YES：").strip()=="YES"
+            result=link.control_once(a.device,a.operation,value,confirm)
+            print(json.dumps(result,ensure_ascii=False,allow_nan=False))
+            return 0 if result.get("status") in {"state_matches","cancelled"} else 1
+        link=ReadLink(a.url,a.token_file);link.check()
+        if a.command=="menu":menu(link);return 0
+        args={}
+        if a.command=="devices":args={k:v for k,v in (("room",a.room),("name",a.name),("kind",a.kind)) if v}
+        if a.command in {"state","compat"}:args["device_id"]=a.device
+        result=read_command(link,a.command,args)
+        print(json.dumps(result,ensure_ascii=False,allow_nan=False,indent=2) if a.json else pretty(a.command,result))
+        return 0
+    except (LinkError,ValueError,KeyError,TypeError,AttributeError,OSError,EOFError):
+        # A failure after dispatch can be uncertain; never retry automatically.
+        print("❌ 请求失败或结果不确定。检查网关、授权及设备实际状态；不要自动重试。",file=sys.stderr)
+        return 1
+
+if __name__=="__main__":sys.exit(main())

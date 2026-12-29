@@ -73,7 +73,7 @@ class ReadLink:
             return x
         except (KeyError,IndexError,TypeError,ValueError):raise LinkError("Unexpected MCP tool response") from None
     def check(self,device=None):
-        init=self.rpc("initialize",{"protocolVersion":VERSIONS[0],"capabilities":{},"clientInfo":{"name":"MHomeBento-read-link","version":"0.5.0"}})
+        init=self.rpc("initialize",{"protocolVersion":VERSIONS[0],"capabilities":{},"clientInfo":{"name":"MHomeBento-read-link","version":"0.6.0"}})
         if init.get("protocolVersion") not in VERSIONS or init.get("serverInfo",{}).get("name")!="MHomeBento":
             raise LinkError("Endpoint is not a compatible MHomeBento gateway")
         self.protocol=init["protocolVersion"]
@@ -83,7 +83,7 @@ class ReadLink:
         self.available={t["name"]:t for t in all_tools if isinstance(t,dict) and t.get("name") in READ_TOOLS
                         and t.get("annotations",{}).get("readOnlyHint") is True}
         if "get_gateway_info" not in self.available or "get_device_compatibility" not in self.available:
-            raise LinkError("Gateway version lacks v0.5 compatibility tools")
+            raise LinkError("Gateway version lacks required compatibility tools")
         info=self.decode_tool(self.remote_tool("get_gateway_info"))
         if info.get("mode")!="read_only" or any(t.get("name") in {"set_device","run_scene"} for t in all_tools if isinstance(t,dict)):
             raise LinkError("Refusing a control token. Use the separate read token.")
@@ -106,7 +106,7 @@ class ReadLink:
             if method=="initialize":
                 v=params.get("protocolVersion")
                 result={"protocolVersion":v if v in VERSIONS else self.protocol,
-                        "capabilities":{"tools":{"listChanged":False}},"serverInfo":{"name":"MHomeBento-ReadLink","version":"0.5.0"}}
+                        "capabilities":{"tools":{"listChanged":False}},"serverInfo":{"name":"MHomeBento-ReadLink","version":"0.6.0"}}
             elif method=="ping":result={}
             elif method=="tools/list":result={"tools":list(self.available.values())}
             elif method=="tools/call":

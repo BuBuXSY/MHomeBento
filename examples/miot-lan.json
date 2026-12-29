@@ -27,5 +27,6 @@
       "miot_properties": {}
     }
   ],
-  "scenes": []
+  "scenes": [],
+  "experimental_mi_home": true
 }

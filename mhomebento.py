@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MHomeBento 0.5.0: small, authenticated, allowlisted home MCP gateway."""
+"""MHomeBento 0.6.0: small, authenticated, allowlisted home MCP gateway."""
 import argparse
 import hmac
 import ipaddress
@@ -16,7 +16,7 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib import request, parse, error
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 MAX_BODY = 65536
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 DOMAINS = {"light", "fan", "climate", "sensor", "binary_sensor", "vacuum", "cover", "humidifier", "media_player"}
@@ -60,7 +60,7 @@ def schema(properties, required):
 
 # Constant read-only HA template: discovers only Xiaomi Home entities and inherited rooms.
 # Never interpolate client data or expose /api/template through MCP tools.
-MIHOME_DIRECTORY_TEMPLATE = """{% set ns = namespace(rows=[]) %}{% for e in integration_entities('xiaomi_home') %}{% set ns.rows = ns.rows + [dict(entity_id=e, name=state_attr(e,'friendly_name') or e, room=area_name(e) or '未分配')] %}{% endfor %}{{ ns.rows | to_json }}"""
+MIHOME_DIRECTORY_TEMPLATE = """{% set ns = namespace(rows=[]) %}{% for e in integration_entities('xiaomi_home') %}{% set ns.rows = ns.rows + [dict(entity_id=e, ha_device_id=device_id(e), name=state_attr(e,'friendly_name') or e, room=area_name(e) or '未分配')] %}{% endfor %}{{ ns.rows | to_json }}"""
 DEVICE_PARAM = {"type":"string", "description":"Exact allowlisted device ID from list_devices"}
 TOOLS = [
     {"name":"get_gateway_info", "description":"Report configured backend, version and enrolled counts without contacting appliances or revealing credentials.",
@@ -108,6 +108,8 @@ class HomeAssistant:
             raise Rejected("Remote HA requires HTTPS with trusted certificate; no plaintext credential forwarding")
         self.token = secret_file(config["ha_token_file"])
         self.opener = request.build_opener(request.ProxyHandler({}), NoRedirect())
+        self._xiaomi_members={}
+        self._members_at=None
     def api(self,path,body=None):
         req=request.Request(self.base+path, data=None if body is None else json.dumps(body).encode(),
                             headers={"Authorization":"Bearer "+self.token,"Content-Type":"application/json"})
@@ -126,7 +128,8 @@ class HomeAssistant:
         result={"state":raw.get("state"),"attributes":{k:v for k,v in attrs.items() if k in ATTRS},
                 "last_updated":raw.get("last_updated")}
         return result
-    def read(self,d):
+    def read(self,d,*,cached=False):
+        self.require_xiaomi(d,fresh=not cached)
         result=self.normalize(self.api("/api/states/"+d["entity_id"]),d)
         if d["kind"]=="climate" and "temperature_unit" not in result["attributes"]:
             try:
@@ -138,40 +141,53 @@ class HomeAssistant:
     def snapshot(self,devices):
         # Scope reads to enrolled IDs; do not fetch the entire private HA state list.
         result={}
+        if not devices:return result
+        self._xiaomi_members={};self._members_at=None
+        try:self.discover()
+        except Rejected:
+            return {d["id"]:{"state":"unavailable","attributes":{}} for d in devices}
         for d in devices:
-            try:result[d["id"]]=self.read(d)
+            try:result[d["id"]]=self.read(d,cached=True)
             except Rejected:result[d["id"]]={"state":"unavailable","attributes":{}}
         return result
     def discover(self,all_integrations=False):
-        if not all_integrations:
-            rows=self.api("/api/template",{"template":MIHOME_DIRECTORY_TEMPLATE})
-            if isinstance(rows,str):
-                try: rows=json.loads(rows)
-                except ValueError: raise Rejected("Xiaomi Home directory returned invalid data")
-            if not isinstance(rows,list): raise Rejected("Xiaomi Home directory unavailable; do not guess rooms")
-            out=[]
-            for r in rows:
-                if not isinstance(r,dict):continue
-                e=r.get("entity_id")
-                if not isinstance(e,str):continue
-                domain=e.split(".",1)[0]
-                if domain in DOMAINS and re.fullmatch(domain+r"\.[a-z0-9_]+",e):
-                    out.append({"id":enrollment_id(e),"entity_id":e,"kind":domain,"name":str(r.get("name",e))[:120],
-                                "room":str(r.get("room") or "未分配")[:120],"allowed_ops":[]})
-            return out
-        # Explicit local CLI-only fallback to non-Xiaomi entities; rooms are unverified.
-        rows=self.api("/api/states")
-        if not isinstance(rows,list): raise Rejected("Unexpected HA entity directory")
-        out=[]
+        if all_integrations:raise Rejected("MHomeBento is Xiaomi Home only; other HA integrations are out of scope")
+        rows=self.api("/api/template",{"template":MIHOME_DIRECTORY_TEMPLATE})
+        if isinstance(rows,str):
+            try: rows=json.loads(rows)
+            except ValueError: raise Rejected("Xiaomi Home directory returned invalid data")
+        if not isinstance(rows,list): raise Rejected("Xiaomi Home directory unavailable; do not guess rooms")
+        out=[];seen={}
         for r in rows:
-            if not isinstance(r,dict): continue
-            entity=r.get("entity_id","")
-            domain=entity.split(".",1)[0]
-            if domain in DOMAINS and re.fullmatch(domain+r"\.[a-z0-9_]+",entity):
-                out.append({"id":enrollment_id(entity),"entity_id":entity,"kind":domain,"name":str(r.get("attributes",{}).get("friendly_name",entity))[:120],
-                            "room":"REVIEW_AND_FILL","allowed_ops":[]})
+            if not isinstance(r,dict):continue
+            e=r.get("entity_id")
+            if not isinstance(e,str):continue
+            domain=e.split(".",1)[0]
+            if domain in DOMAINS and re.fullmatch(domain+r"\.[a-z0-9_]+",e):
+                if e in seen:raise Rejected("Duplicate Xiaomi Home entity")
+                ident=r.get("ha_device_id")
+                ident=ident if isinstance(ident,str) and re.fullmatch(r"[a-fA-F0-9]{32}",ident) else None
+                seen[e]=ident
+                out.append({"id":enrollment_id(e),"entity_id":e,"ha_device_id":ident,"kind":domain,"name":str(r.get("name",e))[:120],
+                            "room":str(r.get("room") or "未分配")[:120],"allowed_ops":[]})
+        self._xiaomi_members=seen;self._members_at=time.monotonic()
         return out
+    def require_xiaomi(self,d,fresh=False,for_write=False):
+        # Only the official integration's live entity registry establishes scope.
+        # Refresh each single read and snapshot; share discovery within one bounded snapshot.
+        if fresh or self._members_at is None or time.monotonic()-self._members_at>30:
+            self._xiaomi_members={};self._members_at=None
+            self.discover()
+        if d["entity_id"] not in self._xiaomi_members:
+            raise Rejected("Entity not verified in the official Xiaomi Home integration")
+        bound=d.get("ha_device_id")
+        live=self._xiaomi_members[d["entity_id"]]
+        if bound is not None and bound!=live:
+            raise Rejected("Xiaomi Home registry binding changed; review enrollment")
+        if for_write and (bound is None or live is None):
+            raise Rejected("Control requires an exact reviewed HA device registry binding")
     def set(self,d,op,value):
+        self.require_xiaomi(d,fresh=True,for_write=True)
         domain=d["kind"]
         body={"entity_id":d["entity_id"]}
         if op=="power":
@@ -299,6 +315,8 @@ class Gateway:
     def __init__(self,c,base):
         self.cfg=c
         self.kind=c.get("backend","demo")
+        if self.kind in {"miot_lan","mijia_cloud"} and c.get("experimental_mi_home") is not True:
+            raise Rejected("Legacy experimental Mi Home adapter requires explicit experimental_mi_home=true; official Xiaomi Home (ha) is preferred")
         self.write_enabled=c.get("allow_writes") is True
         if self.kind=="mijia_cloud" and self.write_enabled:raise Rejected("Cloud backend is experimental and read-only")
         self.dashboard_enabled=c.get("dashboard_enabled") is True
@@ -319,6 +337,8 @@ class Gateway:
                 raise Rejected("Unsafe or unsupported operation")
             if self.kind=="ha" and (not isinstance(d.get("entity_id"),str) or not re.fullmatch(k+r"\.[a-z0-9_]+",d["entity_id"])):
                 raise Rejected("HA entity ID must match enrolled domain")
+            if self.kind=="ha" and d.get("ha_device_id") is not None and (not isinstance(d["ha_device_id"],str) or not re.fullmatch(r"[a-fA-F0-9]{32}",d["ha_device_id"])):
+                raise Rejected("Invalid HA device registry binding")
             if self.kind=="mijia_cloud":
                 from cloud_bridge import DID,MODEL,CATEGORIES
                 if (not isinstance(d.get("cloud_did"),str) or not DID.fullmatch(d["cloud_did"]) or
@@ -381,6 +401,7 @@ class Gateway:
             if args: raise Rejected("Unexpected arguments")
             return {"version":VERSION,"backend":self.kind,"simulated":self.kind=="demo",
                     "mode":"control" if role=="control" and self.write_enabled else "read_only",
+                    "scope":"xiaomi_home_only" if self.kind=="ha" else "simulation" if self.kind=="demo" else "experimental_mi_home",
                     "devices":len(self.devices),"rooms":len({d["room"] for d in self.devices.values()}),
                     "scenes":len(self.scenes),"note":"Configuration only; does not establish backend connectivity."}
         if name=="list_devices":
@@ -453,7 +474,7 @@ class Gateway:
         permitted=self.entry(d,role)["allowed_ops"]
         return {"device":self.entry(d,role),"read_status":status,
                 "backend_limit":restrictions[self.kind],
-                "detected_operations":caps,"currently_verified_operations":{k:v for k,v in caps.items() if k in permitted},
+                "detected_operations":caps,"currently_verified_operations":self.supported(d,observed) if status=="reported" and permitted else {},
                 "configured_but_not_detected":sorted(set(permitted)-set(caps)),
                 "write_access":bool(role=="control" and self.write_enabled and permitted),
                 "physical_verification":False,
@@ -504,6 +525,7 @@ class Gateway:
                                        ("vacuum_pause",4,{"cleaning"}),
                                        ("vacuum_dock",16,{"idle","paused","cleaning"})):
                     if flags & flag and state in states:out[op]={"type":"boolean","const":True}
+        if only_enrolled and self.kind=="ha" and not d.get("ha_device_id"):return {}
         return {op:spec for op,spec in out.items() if not only_enrolled or op in d.get("allowed_ops",[])}
 
     def preflight(self,d,op,v):
@@ -693,7 +715,10 @@ def enrollment_preview(config, directory, selected):
         if not isinstance(entity,str) or kind not in DOMAINS:continue
         if backend=="ha":
             if not re.fullmatch(kind+r"\.[a-z0-9_]+",entity):continue
-            ident=enrollment_id(entity);extra={}
+            ident=enrollment_id(entity)
+            ha_id=row.get("ha_device_id")
+            if ha_id is not None and (not isinstance(ha_id,str) or not re.fullmatch(r"[a-fA-F0-9]{32}",ha_id)):continue
+            extra={"ha_device_id":ha_id}
         else:
             from cloud_bridge import DID,MODEL,CATEGORIES
             import hashlib
@@ -776,7 +801,7 @@ def main():
     i=sub.add_parser("init"); i.add_argument("--dir",type=Path,default=Path("./mhomebento-config"))
     s=sub.add_parser("serve");s.add_argument("--config",type=Path,required=True);s.add_argument("--port",type=int,default=9271)
     c=sub.add_parser("check");c.add_argument("--config",type=Path,required=True)
-    d=sub.add_parser("discover");d.add_argument("--config",type=Path,required=True);d.add_argument("--all-integrations",action="store_true")
+    d=sub.add_parser("discover");d.add_argument("--config",type=Path,required=True);d.add_argument("--all-integrations",action="store_true",help=argparse.SUPPRESS)
     imp=sub.add_parser("import-preview");imp.add_argument("--config",type=Path,required=True);imp.add_argument("--directory",type=Path,required=True);imp.add_argument("--output",type=Path,required=True)
     choose=imp.add_mutually_exclusive_group(required=True);choose.add_argument("--entity",action="append");choose.add_argument("--all",action="store_true")
     e=sub.add_parser("device-preview",help="Local rename/move/revoke/remove preview; never grants permissions")

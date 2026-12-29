@@ -37,7 +37,7 @@ class Tests(unittest.TestCase):
   h.write_new(p/"auth.json","{}")
   h.init(p)
   self.cfg=json.loads((p/"config.json").read_text())
-  self.cfg.update(backend="mijia_cloud",cloud_home="TestHome",cloud_executable=str(self.exe),cloud_state_dir="state",cloud_config_file="upstream.toml",cloud_auth_file="auth.json",devices=[{"id":"lamp","cloud_did":"demo-123","model":"xiaomi.light.demo","category":"light","kind":"light","name":"lamp","room":"Living","allowed_ops":[]}])
+  self.cfg.update(backend="mijia_cloud",experimental_mi_home=True,cloud_home="TestHome",cloud_executable=str(self.exe),cloud_state_dir="state",cloud_config_file="upstream.toml",cloud_auth_file="auth.json",devices=[{"id":"lamp","cloud_did":"demo-123","model":"xiaomi.light.demo","category":"light","kind":"light","name":"lamp","room":"Living","allowed_ops":[]}])
  def test_real_sdk_stdio_fake_backend(self):
   g=h.Gateway(self.cfg,self.p)
   out=g.tool("get_device_state",{"device_id":"lamp"},"read")
