@@ -377,9 +377,9 @@ class Gateway:
     def __init__(self,c,base):
         self.cfg=c
         self.kind=c.get("backend","demo")
-        if os.name=="nt" and self.kind=="mijia_cloud":raise Rejected("Legacy community cloud adapter is POSIX-only; use official Xiaomi Home on Windows")
         if self.kind in {"miot_lan","mijia_cloud"} and c.get("experimental_mi_home") is not True:
             raise Rejected("Legacy experimental Mi Home adapter requires explicit experimental_mi_home=true; official Xiaomi Home (ha) is preferred")
+        if os.name=="nt" and self.kind=="mijia_cloud":raise Rejected("Legacy community cloud adapter is POSIX-only; use official Xiaomi Home on Windows")
         self.write_enabled=c.get("allow_writes") is True
         if self.kind=="mijia_cloud" and self.write_enabled:raise Rejected("Cloud backend is experimental and read-only")
         self.dashboard_enabled=c.get("dashboard_enabled") is True
