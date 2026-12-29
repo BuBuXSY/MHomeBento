@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MHomeBento 0.8.0: small, authenticated, allowlisted home MCP gateway."""
+"""MHomeBento 0.9.0: small, authenticated, allowlisted home MCP gateway."""
 import argparse
 import hmac
 import ipaddress
@@ -18,7 +18,7 @@ from pathlib import Path
 from urllib import request, parse, error
 from private_files import PrivateFileError, verify_private, private_directory, write_private_new
 
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 MAX_BODY = 65536
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 DOMAINS = {"light", "fan", "climate", "sensor", "binary_sensor", "vacuum", "cover", "humidifier", "media_player"}
@@ -377,6 +377,14 @@ class Gateway:
     def __init__(self,c,base):
         self.cfg=c
         self.kind=c.get("backend","demo")
+        # The independent runtime is deliberately disconnected until an authorized
+        # official general household API is available. No hidden demo or fallback.
+        if self.kind=="standalone":
+            allowed={"backend","allow_writes","dashboard_enabled","read_token_file","allowed_hosts","allowed_origins","devices","scenes","clients","history_enabled","history_limit"}
+            if (set(c)-allowed or c.get("allow_writes",False) is not False or
+                c.get("dashboard_enabled",False) is not False or c.get("history_enabled",False) is not False or
+                any(c.get(k,[])!=[] for k in ("devices","scenes","clients"))):
+                raise Rejected("Standalone pending official authorization: no device, control, history, upstream credential or dashboard configuration permitted")
         if self.kind in {"miot_lan","mijia_cloud"} and c.get("experimental_mi_home") is not True:
             raise Rejected("Legacy experimental Mi Home adapter requires explicit experimental_mi_home=true; official Xiaomi Home (ha) is preferred")
         if os.name=="nt" and self.kind=="mijia_cloud":raise Rejected("Legacy community cloud adapter is POSIX-only; use official Xiaomi Home on Windows")
@@ -413,7 +421,8 @@ class Gateway:
             d=dict(d)
             if "device_token_file" in d: d["device_token_file"]=str(base/d["device_token_file"])
             self.devices[i]=d
-        if self.kind=="demo": self.backend=Demo(self.devices.values())
+        if self.kind=="standalone": self.backend=None
+        elif self.kind=="demo": self.backend=Demo(self.devices.values())
         elif self.kind=="ha":
             cfg=dict(c,ha_token_file=str(base/c["ha_token_file"]))
             self.backend=HomeAssistant(cfg)
@@ -524,7 +533,11 @@ class Gateway:
     def connection_status(self,role):
         out={"backend":self.kind,"mcp_authenticated":True,"xiaomi_account_status":"not_verified",
              "note":"Directory access is not proof of current Xiaomi OAuth token or device connectivity."}
-        if self.kind=="demo":out["directory_status"]="simulation"
+        if self.kind=="standalone":
+            out.update(directory_status="not_connected",xiaomi_account_status="awaiting_official_authorization",
+                       home_access_verified=False,ha_required=False,device_control_available=False,
+                       note="Independent gateway is reachable. No Xiaomi account or device directory is connected. A permitted official household authorization API is required.")
+        elif self.kind=="demo":out["directory_status"]="simulation"
         elif self.kind=="ha":
             try:
                 self.backend.discover()
@@ -565,12 +578,20 @@ class Gateway:
                 "allowed_ops":self.allowed_for(role,d),
                 "backend":self.kind}
     def tools(self,role):
+        if self.kind=="standalone":return [t for t in TOOLS if t["name"] in {"get_gateway_info","get_connection_status"}]
         return TOOLS if self.can_write(role) else [t for t in TOOLS if t["name"] not in {"set_device","run_scene","preview_batch","run_batch"}]
     def tool(self,name,args,role):
         if not self.active_role(role):raise Rejected("Credential expired or invalid")
         if not isinstance(args,dict): raise Rejected("Arguments must be an object")
+        if self.kind=="standalone" and name not in ("get_gateway_info","get_connection_status"):
+            raise Rejected("No real Mi Home authorization; device tools are unavailable")
         if name=="get_gateway_info":
             if args: raise Rejected("Unexpected arguments")
+            if self.kind=="standalone":
+                return {"version":VERSION,"backend":"standalone","simulated":False,"mode":"read_only",
+                        "scope":"awaiting_official_authorization","client_id":"owner","ha_required":False,
+                        "devices":None,"rooms":None,"scenes":None,"home_access_verified":False,
+                        "note":"Independent MCP runtime only; official Xiaomi household authorization is not connected."}
             return {"version":VERSION,"backend":self.kind,"simulated":self.kind=="demo",
                     "mode":"control" if self.can_write(role) else "read_only",
                     "client_id":role.split(":",1)[1] if role.startswith("client:") else "owner",
@@ -916,11 +937,20 @@ class Handler(BaseHTTPRequestHandler):
         result=self.server.gateway.rpc(req,role)
         self.reply(202 if result is None else 200,result)
 
-def init(p):
+def init(p,mode="demo"):
+    if mode not in {"demo","standalone"}:raise Rejected("Unknown setup mode")
     try:private_directory(p)
     except PrivateFileError as e:raise Rejected(str(e)) from None
     for name in ["config.json","read.token","control.token"]:
         if (p/name).exists(): raise Rejected("Refusing to overwrite existing configuration")
+    if mode=="standalone":
+        write_new(p/"read.token",secrets.token_urlsafe(40))
+        config={"backend":"standalone","allow_writes":False,"dashboard_enabled":False,"read_token_file":"read.token",
+                "allowed_hosts":["127.0.0.1:9271","localhost:9271"],"allowed_origins":[],
+                "devices":[],"scenes":[],"clients":[],"history_enabled":False}
+        write_new(p/"config.json",json.dumps(config,ensure_ascii=False,indent=2))
+        print("✅ Independent MCP runtime initialized. No HA needed. Mi Home authorization pending; no device tools or control token.")
+        return
     for name in ["read.token","control.token"]: write_new(p/name,secrets.token_urlsafe(40))
     config={"backend":"demo","allow_writes":False,"dashboard_enabled":True,"read_token_file":"read.token","control_token_file":"control.token",
             "allowed_hosts":["127.0.0.1:9271","localhost:9271"],"allowed_origins":["http://127.0.0.1:9271","http://localhost:9271"],
@@ -1054,7 +1084,7 @@ def client_preview(config,client_id,device_ids,allowed,expires_hours,revoke=Fals
 def main():
     p=argparse.ArgumentParser(description="🏠 MHomeBento: a small home MCP gateway")
     sub=p.add_subparsers(dest="command",required=True)
-    i=sub.add_parser("init"); i.add_argument("--dir",type=Path,default=Path("./mhomebento-config"))
+    i=sub.add_parser("init"); i.add_argument("--dir",type=Path,default=Path("./mhomebento-config")); i.add_argument("--mode",choices=["demo","standalone"],default="demo")
     s=sub.add_parser("serve");s.add_argument("--config",type=Path,required=True);s.add_argument("--port",type=int,default=9271)
     c=sub.add_parser("check");c.add_argument("--config",type=Path,required=True)
     d=sub.add_parser("discover");d.add_argument("--config",type=Path,required=True);d.add_argument("--all-integrations",action="store_true",help=argparse.SUPPRESS)
@@ -1073,7 +1103,7 @@ def main():
     args=p.parse_args()
     if args.command=="version":print(VERSION);return
     try:
-        if args.command=="init": init(args.dir); return
+        if args.command=="init": init(args.dir,args.mode); return
         logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
         path=args.config.resolve(); config=json.loads(path.read_text(encoding="utf-8"))
         if args.command=="import-preview":
@@ -1104,7 +1134,9 @@ def main():
         if args.command=="probe":
             print(json.dumps(probe_devices(g,args.room,args.kind,args.offset,args.limit),ensure_ascii=False,indent=2))
             return
-        if args.command=="check":print("✅ Configuration valid (no appliance operation).");return
+        if args.command=="check":
+            print("✅ Configuration valid; standalone runtime only. Real Mi Home authorization pending." if g.kind=="standalone" else "✅ Configuration valid (no appliance operation).")
+            return
         if args.command=="discover":
             if g.kind=="ha":candidates=g.backend.discover(args.all_integrations)
             elif g.kind=="mijia_cloud":

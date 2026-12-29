@@ -6,7 +6,7 @@ import sys
 import unicodedata
 from pathlib import Path
 from mcp_client import LinkError, ReadLink
-from mhomebento import VERSIONS, OPS
+from mhomebento import VERSIONS, OPS, VERSION
 
 OPERATIONS=sorted(set().union(*OPS.values()))
 ICON={"light":"💡","fan":"🌀","climate":"❄️","sensor":"🌡️","binary_sensor":"📟","vacuum":"🤖","cover":"🪟","humidifier":"💧","media_player":"🎵"}
@@ -19,6 +19,8 @@ def safe(value):
 
 def pretty(command,data):
     if command=="home":
+        if data.get("scope")=="awaiting_official_authorization":
+            return "🏠 MHomeBento "+safe(data.get("version","?"))+"｜独立运行（无需 HA）\n🔌 MCP 已连接\n🔐 米家官方授权尚未接入；真实设备、房间、场景均未核实。"
         return "\n".join(["🏠 MHomeBento "+safe(data.get("version","?")),
             "🔗 "+safe(data.get("backend","?"))+" · "+safe(data.get("scope","?")),
             "🔒 "+safe(data.get("mode","?")),
@@ -38,6 +40,8 @@ def pretty(command,data):
         lines += ["  "+safe(k)+": "+safe(v) for k,v in data.get("attributes",{}).items()]
         lines += ["ℹ️ 设备回执，不代表独立物理验证。"]
     elif command=="auth":
+        if data.get("xiaomi_account_status")=="awaiting_official_authorization":
+            return "🔐 MCP 凭证已通过｜独立模式\n⏳ 米家官方账号授权尚未接入；未连接真实设备，不提供家电控制。"
         lines=["🔐 MCP 凭证已通过｜"+safe(data.get("backend","?")),
                "📡 官方设备目录："+safe(data.get("directory_status","unknown")),
                "  已验证登记设备："+safe(data.get("enrolled_verified","—"))+" / "+safe(data.get("enrolled_total","—")),
@@ -68,12 +72,14 @@ def pretty(command,data):
 
 def read_command(link,command,args):
     if command not in READ_COMMANDS:raise LinkError("Unknown terminal command")
+    if link.info and link.info.get("scope")=="awaiting_official_authorization" and command not in {"home","auth"}:
+        raise LinkError("Official Mi Home authorization pending; no device tools")
     return link.decode_tool(link.remote_tool(READ_COMMANDS[command],args))
 
 class ManualControlLink(ReadLink):
     """Only for foreground terminal confirmation. Never available to stdio bridge."""
     def check_manual(self):
-        init=self.rpc("initialize",{"protocolVersion":VERSIONS[0],"capabilities":{},"clientInfo":{"name":"MHomeBento-terminal","version":"0.8.0"}})
+        init=self.rpc("initialize",{"protocolVersion":VERSIONS[0],"capabilities":{},"clientInfo":{"name":"MHomeBento-terminal","version":VERSION}})
         if init.get("protocolVersion") not in VERSIONS or init.get("serverInfo",{}).get("name")!="MHomeBento":
             raise LinkError("Endpoint is not MHomeBento")
         self.protocol=init["protocolVersion"]
@@ -124,6 +130,9 @@ class ManualControlLink(ReadLink):
 def menu(link):
     if not sys.stdin.isatty():raise LinkError("Interactive menu requires a terminal; use a read subcommand instead")
     print(pretty("home",read_command(link,"home",{})))
+    if link.info and link.info.get("scope")=="awaiting_official_authorization":
+        print(pretty("auth",read_command(link,"auth",{})))
+        return
     while True:
         print("\n🏠 米家终端｜1 房间  2 设备  3 状态  4 能力  5 场景  6 型号  7 房间概览  8 历史  9 认证  0 退出")
         choice=input("选择：").strip()

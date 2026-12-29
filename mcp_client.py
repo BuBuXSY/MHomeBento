@@ -9,7 +9,7 @@ import json
 import sys
 from pathlib import Path
 from urllib import request, parse, error
-from mhomebento import NoRedirect, Rejected, secret_file, VERSIONS
+from mhomebento import NoRedirect, Rejected, secret_file, VERSIONS, VERSION
 
 READ_TOOLS=frozenset({"get_gateway_info","list_devices","get_device_state","get_device_capabilities",
                       "get_device_compatibility","get_connection_status","get_device_profile","get_room_overview","get_device_history","get_home_snapshot","list_rooms","find_devices","list_scenes"})
@@ -74,7 +74,7 @@ class ReadLink:
         except (KeyError,IndexError,TypeError,ValueError):raise LinkError("Unexpected MCP tool response") from None
     def check(self,device=None,expected_role="read_only"):
         if expected_role not in {"read_only","control"}:raise LinkError("Invalid expected role")
-        init=self.rpc("initialize",{"protocolVersion":VERSIONS[0],"capabilities":{},"clientInfo":{"name":"MHomeBento-read-link","version":"0.8.0"}})
+        init=self.rpc("initialize",{"protocolVersion":VERSIONS[0],"capabilities":{},"clientInfo":{"name":"MHomeBento-read-link","version":VERSION}})
         if init.get("protocolVersion") not in VERSIONS or init.get("serverInfo",{}).get("name")!="MHomeBento":
             raise LinkError("Endpoint is not a compatible MHomeBento gateway")
         self.protocol=init["protocolVersion"]
@@ -83,9 +83,16 @@ class ReadLink:
         if not isinstance(all_tools,list):raise LinkError("Invalid MCP tool catalog")
         self.available={t["name"]:t for t in all_tools if isinstance(t,dict) and t.get("name") in READ_TOOLS
                         and t.get("annotations",{}).get("readOnlyHint") is True}
-        if "get_gateway_info" not in self.available or "get_device_compatibility" not in self.available:
-            raise LinkError("Gateway version lacks required compatibility tools")
+        if "get_gateway_info" not in self.available:raise LinkError("Gateway version lacks required diagnostic tools")
         info=self.decode_tool(self.remote_tool("get_gateway_info"))
+        pending=info.get("backend")=="standalone" and info.get("scope")=="awaiting_official_authorization"
+        if pending:
+            if (set(self.available)!={"get_gateway_info","get_connection_status"} or len(all_tools)!=2 or
+                info.get("home_access_verified") is not False or info.get("simulated") is not False):
+                raise LinkError("Unexpected standalone tool catalog or authorization state")
+            if device:raise LinkError("No device connected; official Mi Home authorization pending")
+        elif "get_device_compatibility" not in self.available:
+            raise LinkError("Gateway version lacks required compatibility tools")
         write_tools={t.get("name") for t in all_tools if isinstance(t,dict) and isinstance(t.get("name"),str) and t.get("name") in {"set_device","run_scene","preview_batch","run_batch"}}
         if expected_role=="read_only":
             if info.get("mode")!="read_only" or write_tools:raise LinkError("Refusing a control token. Use the separate read token.")
@@ -96,6 +103,13 @@ class ReadLink:
         report={"connection":"verified","protocol":self.protocol,"gateway":info,"read_tools":sorted(self.available),
                 "advertised_write_tools":sorted(write_tools),"expected_role":expected_role,"device_checked":False,
                 "note":"MCP link and advertised role only; no actual appliance control or independent physical verification."}
+        if pending:
+            status=self.decode_tool(self.remote_tool("get_connection_status"))
+            if (status.get("xiaomi_account_status")!="awaiting_official_authorization" or
+                status.get("home_access_verified") is not False or status.get("directory_status")!="not_connected"):
+                raise LinkError("Unexpected standalone authorization status")
+            report.update(home_access_verified=False,authorization="awaiting_official_authorization",
+                          note="MCP transport verified only. No Xiaomi account or appliances connected.")
         if device:
             result=self.decode_tool(self.remote_tool("get_device_compatibility",{"device_id":device}))
             report["device_checked"]=True
@@ -112,7 +126,7 @@ class ReadLink:
             if method=="initialize":
                 v=params.get("protocolVersion")
                 result={"protocolVersion":v if v in VERSIONS else self.protocol,
-                        "capabilities":{"tools":{"listChanged":False}},"serverInfo":{"name":"MHomeBento-ReadLink","version":"0.8.0"}}
+                        "capabilities":{"tools":{"listChanged":False}},"serverInfo":{"name":"MHomeBento-ReadLink","version":VERSION}}
             elif method=="ping":result={}
             elif method=="tools/list":result={"tools":list(self.available.values())}
             elif method=="tools/call":
@@ -142,11 +156,20 @@ def main():
     p.add_argument("--url",required=True);p.add_argument("--token-file",required=True,type=Path)
     p.add_argument("--device",help="Optional exact enrolled ID for check only")
     p.add_argument("--expect-control",action="store_true",help="Check control token and advertised write tools WITHOUT sending any write; check only")
+    p.add_argument("--require-real-directory",action="store_true",help="Check only: fail unless an official HA directory is accessible and has at least one verified enrolled entity; not proof of physical control")
     a=p.parse_args()
     try:
-        if (a.device or a.expect_control) and a.command!="check":raise LinkError("--device/--expect-control apply only to check")
+        if (a.device or a.expect_control or a.require_real_directory) and a.command!="check":raise LinkError("Diagnostic flags apply only to check")
         link=ReadLink(a.url,a.token_file)
         report=link.check(a.device,"control" if a.expect_control else "read_only")
+        if a.require_real_directory:
+            if report["gateway"].get("scope")!="xiaomi_home_only":
+                raise LinkError("Real official device directory not connected (standalone authorization pending, demo or legacy backend)")
+            status=link.decode_tool(link.remote_tool("get_connection_status"))
+            count=status.get("enrolled_verified")
+            if status.get("directory_status")!="accessible" or type(count) is not int or count<1:
+                raise LinkError("No verified enrolled entities in the official directory")
+            report["real_directory_verified"]=True
         if a.command=="check":print(json.dumps(report,ensure_ascii=False,indent=2))
         else:link.serve()
     except (LinkError,ValueError,TypeError,AttributeError,KeyError):

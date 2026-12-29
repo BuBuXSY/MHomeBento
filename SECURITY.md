@@ -18,3 +18,7 @@ MHomeBento is experimental software for owner-operated, private smart homes. It 
 - Do not publish tokens, QR codes, device IDs, household directories, logs or real configuration. Rotate credentials and revoke access when needed.
 
 Please use GitHub private vulnerability reporting if available. Otherwise open a minimal, non-sensitive issue requesting a private reporting channel; do not post credentials, real appliance records, personal information or detailed exploitation instructions.
+
+## Standalone pending authorization
+
+The explicit standalone mode rejects upstream credentials and any configured device, client grant, scene, history or dashboard, creates only a private read token, and exposes status-only MCP tools. Successful transport does not imply a Xiaomi account or device connection. Do not populate a fake account state or reuse proprietary credentials/SDKs. Existing HA, demo and legacy configs retain their original security boundaries.
