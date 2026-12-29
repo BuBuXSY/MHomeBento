@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MHomeBento 0.3.0: small, authenticated, allowlisted home MCP gateway."""
+"""MHomeBento 0.4.0: small, authenticated, allowlisted home MCP gateway."""
 import argparse
 import hmac
 import ipaddress
@@ -15,7 +15,7 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib import request, parse, error
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 MAX_BODY = 65536
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 DOMAINS = {"light", "fan", "climate", "sensor", "binary_sensor", "vacuum", "cover", "humidifier", "media_player"}
@@ -62,6 +62,8 @@ def schema(properties, required):
 MIHOME_DIRECTORY_TEMPLATE = """{% set ns = namespace(rows=[]) %}{% for e in integration_entities('xiaomi_home') %}{% set ns.rows = ns.rows + [dict(entity_id=e, name=state_attr(e,'friendly_name') or e, room=area_name(e) or '未分配')] %}{% endfor %}{{ ns.rows | to_json }}"""
 DEVICE_PARAM = {"type":"string", "description":"Exact allowlisted device ID from list_devices"}
 TOOLS = [
+    {"name":"get_gateway_info", "description":"Report configured backend, version and enrolled counts without contacting appliances or revealing credentials.",
+     "inputSchema":schema({}, []), "annotations":{"readOnlyHint":True}},
     {"name":"list_devices", "description":"List only owner-enrolled devices. No discovery or account data.",
      "inputSchema":schema({}, []), "annotations":{"readOnlyHint":True}},
     {"name":"get_device_state", "description":"Read a single enrolled device without controlling it.",
@@ -71,7 +73,7 @@ TOOLS = [
     {"name":"get_device_capabilities", "description":"Read enrolled device state and configured capabilities; not permission to act.",
      "inputSchema":schema({"device_id":DEVICE_PARAM}, ["device_id"]), "annotations":{"readOnlyHint":True}},
     {"name":"get_home_snapshot", "description":"Read a page of enrolled devices; room filter is exact; return unavailable instead of guessing.",
-     "inputSchema":schema({"room":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":10}}, []),
+     "inputSchema":schema({"room":{"type":"string"},"kind":{"type":"string","enum":sorted(DOMAINS)},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":10}}, []),
      "annotations":{"readOnlyHint":True}},
     {"name":"find_devices", "description":"Find enrolled devices by exact room and substring of user-configured name; returns every match, never chooses an ambiguous target.",
      "inputSchema":schema({"room":{"type":"string"},"name":{"type":"string"},"kind":{"type":"string"}}, []), "annotations":{"readOnlyHint":True}},
@@ -368,6 +370,12 @@ class Gateway:
         return TOOLS if role=="control" and self.write_enabled else [t for t in TOOLS if t["name"] not in {"set_device","run_scene"}]
     def tool(self,name,args,role):
         if not isinstance(args,dict): raise Rejected("Arguments must be an object")
+        if name=="get_gateway_info":
+            if args: raise Rejected("Unexpected arguments")
+            return {"version":VERSION,"backend":self.kind,"simulated":self.kind=="demo",
+                    "mode":"control" if role=="control" and self.write_enabled else "read_only",
+                    "devices":len(self.devices),"rooms":len({d["room"] for d in self.devices.values()}),
+                    "scenes":len(self.scenes),"note":"Configuration only; does not establish backend connectivity."}
         if name=="list_devices":
             if args: raise Rejected("Unexpected arguments")
             return {"devices":[self.entry(d,role) for d in self.devices.values()]}
@@ -377,11 +385,11 @@ class Gateway:
             for d in self.devices.values(): counts[d["room"]]=counts.get(d["room"],0)+1
             return {"rooms":[{"room":k,"devices":v} for k,v in sorted(counts.items())]}
         if name=="get_home_snapshot":
-            if set(args)-{"room","offset","limit"}: raise Rejected("Unexpected arguments")
-            room=args.get("room");offset=args.get("offset",0);limit=args.get("limit",5)
-            if (room is not None and not isinstance(room,str)) or not integer(offset,0,10000) or not integer(limit,1,10):
+            if set(args)-{"room","kind","offset","limit"}: raise Rejected("Unexpected arguments")
+            room=args.get("room");kind=args.get("kind");offset=args.get("offset",0);limit=args.get("limit",5)
+            if (room is not None and (not isinstance(room,str) or len(room)>120)) or (kind is not None and (not isinstance(kind,str) or kind not in DOMAINS)) or not integer(offset,0,10000) or not integer(limit,1,10):
                 raise Rejected("Invalid snapshot pagination")
-            ds=[d for d in self.devices.values() if room is None or d["room"]==room]
+            ds=[d for d in self.devices.values() if (room is None or d["room"]==room) and (kind is None or d["kind"]==kind)]
             page=ds[offset:offset+limit]
             if self.kind=="ha":
                 data=self.backend.snapshot(page) if page else {}
@@ -393,6 +401,7 @@ class Gateway:
                     except Rejected: data[d["id"]]={"state":"unavailable","attributes":{}}
             return {"devices":[{"device":self.entry(d,role),**data[d["id"]]} for d in page],
                     "total":len(ds),"next_offset":offset+limit if offset+limit<len(ds) else None,
+                    "page_status":page_status(list(data.values())),
                     "source":"reported device state, not independent physical verification"}
         if name=="find_devices":
             if set(args)-{"room","name","kind"} or any(not isinstance(v,str) or len(v)>120 for v in args.values()):
@@ -671,6 +680,61 @@ def enrollment_preview(config, directory, selected):
     proposed=dict(config,devices=old+added)
     return proposed,added
 
+def page_status(states):
+    """A reported state is not an independent physical or online check."""
+    counts={"reported":0,"unavailable":0,"unknown":0}
+    for item in states:
+        state=item.get("state")
+        if state in ("unavailable","offline"):counts["unavailable"]+=1
+        elif not isinstance(state,str) or state in ("unknown",""):counts["unknown"]+=1
+        else:counts["reported"]+=1
+    return counts
+
+def device_preview(config,device_id,name=None,room=None,revoke=(),remove=False):
+    """Local owner preview. Never grant control, modify the input, or drop scenes silently."""
+    import copy
+    proposed=copy.deepcopy(config)
+    matches=[d for d in proposed.get("devices",[]) if d.get("id")==device_id]
+    if len(matches)!=1:raise Rejected("Exact enrolled device ID required")
+    dev=matches[0]
+    if remove and (name is not None or room is not None or revoke):raise Rejected("Remove cannot be combined with edits")
+    if not remove and name is None and room is None and not revoke:raise Rejected("Select at least one edit")
+    for key,value in (("name",name),("room",room)):
+        if value is not None:
+            if not isinstance(value,str) or not value.strip() or len(value)>120 or any(ord(x)<32 or ord(x)==127 for x in value):
+                raise Rejected("Invalid device label")
+            dev[key]=value.strip()
+    ops=dev.get("allowed_ops",[])
+    if set(revoke)-set(ops):raise Rejected("Can only revoke an existing permission")
+    for sc in proposed.get("scenes",[]):
+        if any(a["device_id"]==device_id and (remove or a["operation"] in revoke) for a in sc["actions"]):
+            raise Rejected("Device or operation is referenced by a scene; owner must review that scene first")
+    if remove:proposed["devices"].remove(dev)
+    else:dev["allowed_ops"]=[op for op in ops if op not in revoke]
+    return proposed
+
+def new_preview_file(path,output,proposed):
+    if output.resolve().parent!=path.parent or output.exists() or output.is_symlink():
+        raise Rejected("Preview must be a new file next to config")
+    write_new(output,json.dumps(proposed,ensure_ascii=False,indent=2))
+
+def probe_devices(g,room=None,kind=None,offset=0,limit=5):
+    """Bounded, local, read-only diagnosis; no physical controls or private backend IDs."""
+    args={"offset":offset,"limit":limit}
+    if room is not None:args["room"]=room
+    if kind is not None:args["kind"]=kind
+    page=g.tool("get_home_snapshot",args,"read")
+    results=[]
+    for item in page["devices"]:
+        d=item["device"]
+        capabilities=g.supported(g.devices[d["id"]],item,only_enrolled=False)
+        # Deliberately do not print raw states, URLs, token paths, or device addresses.
+        results.append({"id":d["id"],"kind":d["kind"],"status":next(k for k,v in page_status([item]).items() if v),
+                        "detected_control_capabilities":sorted(capabilities)})
+    return {"gateway":g.tool("get_gateway_info",{},"read"),"results":results,
+            "matching_total":page["total"],"next_offset":page["next_offset"],"page_status":page["page_status"],
+            "note":"Read-only reported state; capability detection does not grant permissions."}
+
 def main():
     p=argparse.ArgumentParser(description="🏠 MHomeBento: a small home MCP gateway")
     sub=p.add_subparsers(dest="command",required=True)
@@ -680,7 +744,14 @@ def main():
     d=sub.add_parser("discover");d.add_argument("--config",type=Path,required=True);d.add_argument("--all-integrations",action="store_true")
     imp=sub.add_parser("import-preview");imp.add_argument("--config",type=Path,required=True);imp.add_argument("--directory",type=Path,required=True);imp.add_argument("--output",type=Path,required=True)
     choose=imp.add_mutually_exclusive_group(required=True);choose.add_argument("--entity",action="append");choose.add_argument("--all",action="store_true")
+    e=sub.add_parser("device-preview",help="Local rename/move/revoke/remove preview; never grants permissions")
+    e.add_argument("--config",type=Path,required=True);e.add_argument("--device",required=True);e.add_argument("--output",type=Path,required=True)
+    e.add_argument("--name");e.add_argument("--room");e.add_argument("--revoke",action="append",default=[]);e.add_argument("--remove",action="store_true")
+    q=sub.add_parser("probe",help="Bounded local read-only device diagnosis")
+    q.add_argument("--config",type=Path,required=True);q.add_argument("--room");q.add_argument("--kind",choices=sorted(DOMAINS));q.add_argument("--offset",type=int,default=0);q.add_argument("--limit",type=int,default=5)
+    sub.add_parser("version",help="Show installed version")
     args=p.parse_args()
+    if args.command=="version":print(VERSION);return
     try:
         if args.command=="init": init(args.dir); return
         logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
@@ -694,6 +765,15 @@ def main():
             print(json.dumps({"added":len(added),"preview_only":True,"existing_config_unchanged":True,"new_devices_read_only":True}))
             return
         g=Gateway(config,path.parent)
+        if args.command=="device-preview":
+            proposed=device_preview(config,args.device,args.name,args.room,args.revoke,args.remove)
+            Gateway(proposed,path.parent)
+            new_preview_file(path,args.output,proposed)
+            print(json.dumps({"preview_only":True,"existing_config_unchanged":True,"permission_expansion":False}))
+            return
+        if args.command=="probe":
+            print(json.dumps(probe_devices(g,args.room,args.kind,args.offset,args.limit),ensure_ascii=False,indent=2))
+            return
         if args.command=="check":print("✅ Configuration valid (no appliance operation).");return
         if args.command=="discover":
             if g.kind=="ha":candidates=g.backend.discover(args.all_integrations)

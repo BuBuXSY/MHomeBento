@@ -25,6 +25,7 @@ jobs:
           python -m unittest -v
           sh -n install.sh doctor.sh examples/mhomebento.procd
           node --check web/app.js
+          node test_dashboard.js
       - name: Validate dry-run and disposable demo installation
         run: |
           export DEST="$(mktemp -d)/mhomebento"
@@ -33,3 +34,11 @@ jobs:
           sh install.sh --prefix "$DEST" --apply
           python "$DEST/mhomebento.py" check --config "$DEST/config/config.json"
           ! sh install.sh --prefix "$DEST" --apply
+          python "$DEST/mhomebento.py" probe --config "$DEST/config/config.json" --kind light --limit 1
+          export STAGE="$DEST-next"
+          sh install.sh --prefix "$STAGE" --code-only
+          test ! -e "$STAGE"
+          sh install.sh --prefix "$STAGE" --code-only --apply
+          test ! -e "$STAGE/config"
+          python "$STAGE/mhomebento.py" check --config "$DEST/config/config.json"
+          ! sh install.sh --prefix "$STAGE" --code-only --apply

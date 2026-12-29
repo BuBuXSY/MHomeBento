@@ -17,7 +17,7 @@ class GatewayTests(unittest.TestCase):
         self.c["allow_writes"]=True
         self.g=h.Gateway(self.c,self.root)
     def test_read_token_never_sees_control(self):
-        self.assertEqual(len(self.g.tools("read")),8)
+        self.assertEqual(len(self.g.tools("read")),9)
         with self.assertRaises(h.Rejected): self.g.tool("set_device",{"device_id":"living_room_light","operation":"power","value":True},"read")
         self.assertEqual(self.g.backend.read(self.g.devices["living_room_light"])["state"],"off")
     def test_room_scope_and_snapshot(self):
@@ -279,7 +279,7 @@ class HTTPTests(unittest.TestCase):
                 async with ClientSession(r,w) as session:
                     initialized=await session.initialize()
                     self.assertEqual(initialized.serverInfo.name,"MHomeBento")
-                    self.assertEqual(len((await session.list_tools()).tools),10)
+                    self.assertEqual(len((await session.list_tools()).tools),11)
                     out=await session.call_tool("get_device_state",{"device_id":"lamp"})
                     self.assertNotIn("private_data",out.content[0].text)
                     out=await session.call_tool("set_device",{"device_id":"lamp","operation":"power","value":True})

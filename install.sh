@@ -4,11 +4,13 @@ set -eu
 source_dir=$(CDPATH='' cd -- "$(dirname "$0")" && pwd)
 prefix="$HOME/.local/mhomebento"
 apply=0
+code_only=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
       --prefix) [ "$#" -ge 2 ] || exit 2; prefix=$2; shift 2;;
       --apply) apply=1; shift;;
-      --help) echo "Usage: sh install.sh [--prefix /absolute/path] [--apply]"; exit 0;;
+      --code-only) code_only=1; shift;;
+      --help) echo "Usage: sh install.sh [--prefix /absolute/path] [--code-only] [--apply]"; exit 0;;
       *) echo "Unknown option: $1" >&2; exit 2;;
     esac
 done
@@ -17,9 +19,13 @@ case "$prefix" in /|/etc|/usr|/bin|/sbin|/root|/home|/tmp|*/../*|*/..|*/./*|*/.)
 echo "🏠 MHomeBento installation preview"
 echo "📁 Destination: $prefix"
 echo "🔒 No system package, service, firewall, proxy or Tailscale changes"
-echo "🧪 Initialize demo/read-only configuration; never control real devices"
+if [ "$code_only" -eq 1 ]; then
+    echo "📦 Stage application code only; existing config and service untouched"
+else
+    echo "🧪 Initialize demo/read-only configuration; never control real devices"
+fi
 if [ "$apply" -eq 0 ]; then
-    echo "To proceed after reviewing resources: sh install.sh --prefix '$prefix' --apply"
+    echo "Preview only. Rerun with --apply after reviewing this destination and mode."
     exit 0
 fi
 [ ! -e "$prefix" ] && [ ! -L "$prefix" ] || { echo "Refuse existing destination; backup or select a new directory" >&2; exit 1; }
@@ -36,6 +42,11 @@ done
 mkdir -- "$prefix/examples" "$prefix/web"
 cp -- "$source_dir/web/"* "$prefix/web/"
 cp -- "$source_dir/examples/"* "$prefix/examples/"
+if [ "$code_only" -eq 1 ]; then
+    python3 "$prefix/mhomebento.py" version
+    echo "✅ Code staged. Validate using the existing private config explicitly with --config. No service switched."
+    exit 0
+fi
 python3 "$prefix/mhomebento.py" init --dir "$prefix/config"
 python3 "$prefix/mhomebento.py" check --config "$prefix/config/config.json"
 echo "✅ Installed demo files. Start manually:"

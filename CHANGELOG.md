@@ -1,5 +1,11 @@
 # 📝 Changelog
 
+## 0.4.0
+- Local-only device rename, room reassignment, permission revocation and removal previews; preserve the original configuration and block conflicting scene references.
+- Bounded read-only probe, gateway metadata tool, room/type filters, per-page reported/unavailable/unknown status, bidirectional pagination and stale-state clearing.
+- Code-only staging into a fresh directory for manual upgrade/rollback without copying credentials or changing services.
+- Expanded CLI, integration, installation, and regression tests; no actual device or router deployment.
+
 ## 0.3.0 — experimental
 - Optional community Mi Home cloud MCP bridge (separate pinned upstream, strictly read-only, exact account home + device identity, no shared devices, no raw property or credential forwarding). Upstream real MCP handshake checked without signing in; account/device access not tested.
 - Local read-only dashboard with room filter, device cards, paging, scene directory and ephemeral read token. No device actions or credential persistence in the web interface.
