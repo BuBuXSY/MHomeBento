@@ -51,13 +51,16 @@ METRICS = {
     "temperature": "temperature", "relative-humidity": "humidity",
     "battery-level": "battery_level", "pm2.5-density": "pm25",
     "brightness":"brightness_percent", "current-position":"position_percent",
-    "target-temperature":"target_temperature", "color-temperature":"color_temperature_kelvin", "volume":"volume_percent",
+    "illumination":"illumination_lux", "target-temperature":"target_temperature", "color-temperature":"color_temperature_kelvin", "volume":"volume_percent",
 }
 MAX_RESULT = 512 * 1024
+CHANNEL_NAME = re.compile(r"^on-([1-9][0-9]{0,4})(?:-([1-9][0-9]{0,4}))?$")
+MAX_CHANNELS = 8
+NIGHT_LIGHT_PROPS = ("battery-level", "illumination")
 METRIC_UNITS = {"temperature":{"celsius","°C"},"relative-humidity":{"percentage","%"},
                 "battery-level":{"percentage","%"},"pm2.5-density":{"ug/m3","µg/m³"},
                 "brightness":{"percentage","%"},"current-position":{"percentage","%"},
-                "target-temperature":{"celsius","°C"},"color-temperature":{"kelvin","K"},"volume":{"percentage","%"}}
+                "target-temperature":{"celsius","°C"},"color-temperature":{"kelvin","K"},"volume":{"percentage","%"}, "illumination":{"lux","lx"}}
 
 # Enum codes retain the exact public property meaning. Do not guess that an
 # integer 0/1 represents open/closed, presence/absence or playback on/off.
@@ -101,6 +104,35 @@ def public_enum_values(urn, prop, key):
         return frozenset(values)
     expected=codes(source.get("values"));actual=codes(prop.get("value-list"))
     return expected if expected and expected==actual else None
+
+
+def verified_switch_channels(urn, entries):
+    """Resolve a complete one-to-one public switch/on tuple map, never device-wide power.
+
+    Provider 5.0.0 exposes distinct hyphenated alias names for duplicate on
+    properties. Reject alias collisions, duplicate tuples, mixed services,
+    omitted public channels, and non-boolean metadata. Do not infer order.
+    """
+    related=[p for p in entries if isinstance(p,dict) and isinstance(p.get("name"),str)
+             and (p["name"]=="on" or p["name"].startswith(("on-","on_")))]
+    if not 2<=len(related)<=MAX_CHANNELS or any(not CHANNEL_NAME.fullmatch(p["name"]) for p in related):return {}
+    pub=[p for p in public_spec_metadata(urn) if p.get("property")=="on"]
+    if len(pub)!=len(related) or any(p.get("service")!="switch" or p.get("format")!="bool" for p in pub):
+        return {}
+    expected={(p["siid"],p["piid"]) for p in pub}
+    if len(expected)!=len(pub) or len({x[0] for x in expected})!=len(expected):return {}
+    mapped={}
+    for p in related:
+        name=p["name"]; alias=CHANNEL_NAME.fullmatch(name); m=p.get("method")
+        if not alias or not isinstance(m,dict) or p.get("type")!="bool" or p.get("rw") not in {"r","rw"}:
+            return {}
+        sid,pid=m.get("siid"),m.get("piid")
+        if type(sid) is not int or type(pid) is not int or not (1<=sid<=65535 and 1<=pid<=65535):
+            return {}
+        if int(alias[1])!=sid or (alias[2] is not None and int(alias[2])!=pid) or (sid,pid) not in expected or name in mapped:
+            return {}
+        mapped[name]=(sid,pid)
+    return mapped if set(mapped.values())==expected and len(mapped)==len(expected) else {}
 
 
 def safe_label(value, fallback):
@@ -257,7 +289,7 @@ class MijiaProvider:
         if name == "get_device_properties":
             did, props = args["did"], args["prop_names"]
             if (not isinstance(did, str) or not DID.fullmatch(did) or not isinstance(props, list)
-                    or not props or len(props)>10 or any(not isinstance(p, str) or not any(p in v for v in PROPS.values()) for p in props)):
+                    or not props or len(props)>10 or any(not isinstance(p, str) or not (any(p in v for v in PROPS.values()) or p in NIGHT_LIGHT_PROPS or CHANNEL_NAME.fullmatch(p)) for p in props)):
                 raise BridgeError("Invalid provider property request")
     def call(self, name, args):
         self._validate_call(name, args)
@@ -276,6 +308,7 @@ class MijiaProvider:
         The generator chooses the next allowed call only after validating its
         previous result. Never share sessions between clients/homes or cache
         device membership, online state, values, authorization or credentials.
+        A bounded page may sequentially read two devices in this same isolated session; each read still calls the directory.
         """
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
@@ -303,6 +336,8 @@ class MijiaProvider:
                                 value=done.value
                                 if isinstance(value,dict) and isinstance(value.get("read_diagnostics"),dict):
                                     value["read_diagnostics"]["timing_ms"]={**timings,"total_ms":elapsed(started)}
+                                if isinstance(value,dict) and "batch_states" in value:
+                                    value["batch_timing_ms"]={**timings,"total_ms":elapsed(started)}
                                 return value
                             timings["local_validation_ms"]+=elapsed(tick)
                             self._validate_call(name, args)
@@ -325,6 +360,27 @@ class MijiaProvider:
         # HTTP read-link timeout is 50 seconds. Use a bounded provider session
         # below that limit and do not retry on failed/ambiguous reads.
         return asyncio.run(self._session_steps(self._read_steps(d), 42))
+
+    def read_many(self, devices):
+        """At most two exact enrolled targets in one request; no state cache,
+        no cross-client reuse, fresh directory and privacy check per device.
+        A transport failure invalidates the whole response, never retries.
+        """
+        if not isinstance(devices,list) or not 1<=len(devices)<=2:
+            raise BridgeError("Community page must contain one or two devices")
+        for d in devices:check_identity(d)
+        if len({d["community_did"] for d in devices})!=len(devices):
+            raise BridgeError("Duplicate community page target")
+        def steps():
+            rows=[]
+            for d in devices:
+                rows.append((yield from self._read_steps(d)))
+            return {"batch_states":rows}
+        with self._lock:
+            self._private()
+            try:return asyncio.run(self._session_steps(steps(),36))
+            except BridgeError:raise
+            except Exception:raise BridgeError("Community page unavailable; no partial response or retry") from None
 
     def owner_homes(self):
         """Local setup only; never publish through an MCP/API endpoint."""
@@ -383,7 +439,14 @@ class MijiaProvider:
         enum_values = {}
         failures = Counter()
         public_fetch_failed = False
-        for key in PROPS[d["kind"]]:
+        channel_map={}
+        if d["category"]=="switch":
+            try:channel_map=verified_switch_channels(d["spec_type"],entries)
+            except (OSError,ValueError,TypeError,KeyError,AttributeError):channel_map={}
+        keys=PROPS[d["kind"]] + (NIGHT_LIGHT_PROPS if d["category"]=="night-light" else ())
+        for key in keys:
+            if key=="on" and channel_map:
+                continue
             # The provider flattens services, and suffixes duplicate property names.
             # Refuse even a single exact match if a suffixed sibling exists.
             related = [p for p in entries if isinstance(p,dict) and isinstance(p.get("name"),str)
@@ -411,17 +474,32 @@ class MijiaProvider:
             elif key in METRICS and prop.get("type") in ("int","uint","float"):
                 bounds=prop.get("range")
                 unit = prop.get("unit")
-                if unit is None and not public_fetch_failed:
+                require_public=d["category"]=="night-light" and key in NIGHT_LIGHT_PROPS
+                if (unit is None or require_public) and not public_fetch_failed:
                     try:
-                        unit = public_numeric_metadata(d["spec_type"], prop, key)
+                        checked=public_numeric_metadata(d["spec_type"], prop, key)
+                        unit=checked if unit is None or (checked is not None and unit==checked) else None
                     except (OSError, ValueError, TypeError, KeyError, AttributeError):
                         unit = None
                         public_fetch_failed = True
+                elif require_public:
+                    unit=None
                 if (isinstance(unit,str) and unit in METRIC_UNITS.get(key,set()) and isinstance(bounds,list) and len(bounds) == 3
                     and all(type(b) in (int,float) and math.isfinite(b) for b in bounds) and bounds[0] <= bounds[1] and bounds[2] > 0):
                     verified[key] = prop
                 else:
                     failures["unverified_numeric_metadata"] += 1
+        if channel_map:
+            # No device-wide power inference. Only read actual aliases validated
+            # against the entire public channel map; never request other props.
+            props=yield "get_device_properties", {"did":d["community_did"],"prop_names":sorted(channel_map)}
+            if not isinstance(props,dict):raise BridgeError("Unexpected channel properties")
+            channels={f"{sid}:{pid}":props.get(alias) if type(props.get(alias)) is bool else None
+                      for alias,(sid,pid) in channel_map.items()}
+            complete=all(type(x) is bool for x in channels.values())
+            return {"state":"measurement" if complete else "unknown",
+                    "attributes":{"switch_channel_states":channels},"source":"community_provider_read_only",
+                    "read_diagnostics":{"reason":"reported" if complete else "no_valid_value","counts":dict(failures)}}
         if not verified:
             return {"state":"unknown","attributes":{},"source":"community_provider_read_only",
                     "read_diagnostics":{"reason":"no_verified_property","counts":dict(failures)}}

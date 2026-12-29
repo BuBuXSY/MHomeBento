@@ -482,3 +482,5 @@ MHomeBento is an experimental, loopback-only MCP home gateway. It runs on Python
 ⚙️ [原生自启模板](STARTUP.md)：macOS、Linux、Windows 用户级配置，所有者审阅后手动启用，不提升权限、不自动启动。OpenWrt 保持非特权前台运行。
 
 - 📊 独立社区目录新增只读开关/插座、夜灯、人体/门磁传感器、电视候选；`audit` 提供阶段耗时与合法部分回执诊断，实际设备仍需核验。详见 [社区接入](COMMUNITY_CLOUD.md)。
+
+🧪 独立米家社区版增量：多路开关按公开规格逐通道只读、夜灯电量/照度、`audit --values` 本地核对实际回执、owner 专用 `audit --batch` 双设备会话优化。详见 [社区接入指南](COMMUNITY_CLOUD.md#逐通道开关与批量诊断增量验收)，仍不开放云控制，实际提速与物理状态须现场验证。

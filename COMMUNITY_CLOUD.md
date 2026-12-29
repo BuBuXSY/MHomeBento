@@ -196,3 +196,18 @@ a physical change or mark 1.0.0 ready.
 同一台普通用户主机、相同网络和固定 provider 版本，用隔离测试目录对同一组设备重复 `audit --offset 0 --limit 5`（分开冷/热运行）；不要同时启动多个访问同一 provider 授权的查询。仅比较相同可读设备及采样口径，匿名汇总阶段耗时和失败数，不公开 JSON 中的设备标识或配置。先诊断瓶颈再决定优化，不降低实时身份检查、不缓存家电状态，也不保证实际提速。上游扫码请明确 `login -p <state-dir>/auth.json`；不能自动迁移或修复其他目录中的认证文件。POSIX私有目录0700/文件0600，Windows owner-only ACL。
 
 The independent provider now admits additional read-only switch/outlet, night-light, occupancy/motion/contact sensor and TV candidates. No camera, lock, doorbell or cooking-device access; event-only and ambiguous properties remain unknown. Media volume/mute and verified raw enum/boolean observations do not imply physical state or power. The audit reports bounded stage timings and aggregate counts; compare old and new builds on the same host/network/provider and same device sample, without concurrent queries or disclosure of private IDs. Exit 1 can denote a valid partial page, not a transport failure. Explicitly use the upstream login `-p <state-dir>/auth.json`; no credential migration or repair is automated.
+
+### 逐通道开关与批量诊断（增量验收）
+
+多路 switch 不再折叠成一个电源状态。仅当上游 5.0.0 返回的独立 `on-<siid>`（或 `on-<siid>-<piid>`）别名与**完整公开 MIoT URN** 中所有可读普通 switch/on 布尔属性逐一吻合、且无重复/错配时，才逐通道只读。设备状态为 `measurement`，属性 `switch_channel_states` 使用 `SIID:PIID` 键，值为 true/false；缺失或非布尔值用 null，整个设备仍判 unknown。SIID 并不代表面板的左/右/中键；用户应对照真实米家 App。公开规格核查覆盖 yoohoo.switch.bln32 / bln33 的 2/3 路。夜灯若只公开电池与照度，则读取这两项，不伪造开关或事件。
+
+```sh
+# 原逐台审计仍可用；仅本地私有检查实际回执值，不要上传原始 JSON。
+python3 mhome.py --url http://127.0.0.1:9270/mcp --token-file "$DEST/read.token" --json audit --limit 5 --values
+# 可选双设备有界批量；同一只读口令/家庭、同一次 HTTP 内串行，两台使用36秒会话预算（为公开规格读取预留客户端超时余量）
+python3 mhome.py --url http://127.0.0.1:9270/mcp --token-file "$DEST/read.token" --json audit --limit 5 --batch --values
+```
+
+`--batch` 仅支持 owner read token，分页仍最多5台、分组2+2+1；每组仅复用一次隔离上游会话，但每台仍重新取家庭目录、核对登记身份、读取匹配规格和属性。没有跨请求缓存、跨用户/家庭共享或自动重试；一组失败则整组不可用/失败，不提交不完整的成功结果；scoped token 继续逐台读取。普通逐台审计保留。统计 `provider_batch_timing_aggregate` 是每组总阶段耗时/次数而非每台耗时；末单台仍有原 `provider_timing_aggregate`。比较相同设备、同主机、同 provider，在相同状态下三轮交替测量 `elapsed_ms`、失败数、逐台回执。新增 `--values` 的类型白名单回执供所有者本地对照 App；仅汇报是否一致及覆盖数量，不上报具体设备状态/标识。所有云控制保持禁用。真实网络提速尚待测量。
+
+English: multi-channel switch reads require a complete one-to-one match against the exact public MIoT specification and pinned provider aliases. Individual boolean values are labeled by SIID:PIID; the device has no guessed combined power state. A partial response stays unknown. Night lights may report verified battery/illuminance only. Optional owner-only `audit --batch` groups up to two devices per isolated session, still rechecks fresh membership and identity for each device, preserves scoped single reads, and never retries. `--values` is local private evidence to compare against the Mi Home app; only anonymized counts should be shared. Batch timing is per session, not per-device latency. No physical or speed claims are made until tested.

@@ -2,6 +2,8 @@
 """MHomeBento terminal: use the same authenticated Mi Home MCP gateway as AI clients."""
 import argparse
 import json
+import math
+import re
 import sys
 import time
 import unicodedata
@@ -78,13 +80,61 @@ def read_command(link,command,args):
     return link.decode_tool(link.remote_tool(READ_COMMANDS[command],args))
 
 
-def audit(link, offset=0, limit=5, room=None):
+TIMING_FIELDS={"session_ms","directory_ms","spec_ms","property_ms","local_validation_ms","total_ms"}
+
+def audit_values(observed):
+    """Optional private local numeric/boolean observations, never arbitrary
+    strings or raw provider output. Do not share this output without review."""
+    if not isinstance(observed,dict):return {}
+    attributes=observed.get("attributes")
+    if not isinstance(attributes,dict):return {}
+    out={}
+    from community_backend import METRICS, ENUM_FIELDS
+    for key in set(METRICS.values())|set(ENUM_FIELDS.values())|{"muted"}:
+        x=attributes.get(key)
+        if type(x) in (bool,int,float) and abs(x)<=1e9 and math.isfinite(x):out[key]=x
+    channels=attributes.get("switch_channel_states")
+    if isinstance(channels,dict) and 1<=len(channels)<=8 and all(
+          isinstance(k,str) and re.fullmatch(r"[1-9][0-9]{0,4}:[1-9][0-9]{0,4}",k)
+          and (type(v) is bool or v is None) for k,v in channels.items()):
+        out["switch_channel_states"]=channels
+    state=observed.get("state")
+    return {"state":state if state in ("on","off","measurement","unknown","unavailable") else "unknown","attributes":out}
+
+def audit_timing(raw):
+    return {k:v for k,v in raw.items() if k in TIMING_FIELDS and type(v) is int and 0<=v<=120000} if isinstance(raw,dict) else {}
+
+def audit_record(row, data, *, values=False):
+    result={"id":row["id"],"kind":row.get("kind") if row.get("kind") in ICON else "unknown",
+            "status":"query_failed","detected_operations":[],"currently_verified_operations":[]}
+    if (data.get("device",{}).get("id")!=row["id"] or data.get("read_status") not in {"reported","unknown","unavailable"}
+        or data.get("physical_verification") is not False):
+        raise LinkError("Unexpected compatibility response")
+    result["status"]=data["read_status"]
+    diagnostic=data.get("read_diagnostics")
+    if isinstance(diagnostic,dict) and diagnostic.get("reason") in {"reported","no_verified_property","no_valid_value","unavailable_or_query_failed"}:
+        result["read_reason"]=diagnostic["reason"]
+        raw_counts=diagnostic.get("counts",{})
+        if isinstance(raw_counts,dict):result["read_diagnostic_counts"]={k:v for k,v in raw_counts.items() if k in {"missing_or_ambiguous_property","unverified_numeric_metadata","unverified_enum_metadata"} and type(v) is int and 0<=v<=10}
+        timing=diagnostic.get("timing_ms")
+        if isinstance(timing,dict):result["provider_timing_ms"]=audit_timing(timing)
+    for field in ("detected_operations","currently_verified_operations"):
+        caps=data.get(field,{})
+        if not isinstance(caps,dict):raise LinkError("Invalid capability result")
+        if result["status"]=="reported":result[field]=sorted(set(caps)&set(OPERATIONS))
+    if values:result["read_observation"]=audit_values(data.get("read_observation"))
+    return result
+
+def audit(link, offset=0, limit=5, room=None, *, batch=False, values=False):
     """Bounded read-only compatibility report through the actual MCP client."""
     if type(offset) is not int or not 0 <= offset <= 10000 or type(limit) is not int or not 1 <= limit <= 5:
         raise LinkError("Audit page must contain 1–5 devices")
     if not isinstance(link.info, dict) or link.info.get("mode") != "read_only":
         raise LinkError("Audit requires the read-only token")
     gateway = link.info
+    if (batch or values) and gateway.get("backend")!="community_cloud":
+        raise LinkError("--batch and --values require a read-only independent community gateway")
+    if batch and gateway.get("client_id")!="owner":raise LinkError("Batch audit is limited to the owner read token; scoped clients use ordinary reads")
     audit_started=time.monotonic()
     report = {"version": gateway.get("version"), "backend": gateway.get("backend"),
               "simulation": gateway.get("simulated") is True, "scope": gateway.get("scope"),
@@ -107,39 +157,53 @@ def audit(link, offset=0, limit=5, room=None):
     report["matching_total"] = len(rows)
     report["next_offset"] = offset + limit if offset + limit < len(rows) else None
     counts = {"reported": 0, "unavailable": 0, "unknown": 0, "query_failed": 0}
-    for row in rows[offset:offset+limit]:
-        row_started=time.monotonic()
-        result = {"id": row["id"], "kind": row.get("kind") if row.get("kind") in ICON else "unknown",
-                  "status": "query_failed", "detected_operations": [],
-                  "currently_verified_operations": []}
-        try:
-            data = read_command(link, "compat", {"device_id": row["id"]})
-            if (data.get("device", {}).get("id") != row["id"] or
-                data.get("read_status") not in {"reported", "unknown", "unavailable"} or
-                data.get("physical_verification") is not False):
-                raise LinkError("Unexpected compatibility response")
-            result["status"] = data["read_status"]
-            diagnostic = data.get("read_diagnostics")
-            if isinstance(diagnostic,dict) and diagnostic.get("reason") in {"reported","no_verified_property","no_valid_value","unavailable_or_query_failed"}:
-                result["read_reason"] = diagnostic["reason"]
-                raw_counts=diagnostic.get("counts",{})
-                if isinstance(raw_counts,dict):
-                    result["read_diagnostic_counts"] = {k:v for k,v in raw_counts.items() if k in {"missing_or_ambiguous_property","unverified_numeric_metadata","unverified_enum_metadata"} and type(v) is int and 0<=v<=10}
-                timing=diagnostic.get("timing_ms",{})
-                if isinstance(timing,dict):
-                    result["provider_timing_ms"]={k:v for k,v in timing.items() if k in {"session_ms","directory_ms","spec_ms","property_ms","local_validation_ms","total_ms"} and type(v) is int and 0<=v<=120000}
-            for field in ("detected_operations", "currently_verified_operations"):
-                caps = data.get(field, {})
-                if not isinstance(caps, dict):
-                    raise LinkError("Invalid capability result")
-                if result["status"] == "reported":
-                    result[field] = sorted(set(caps) & set(OPERATIONS))
-        except (LinkError, ValueError, KeyError, TypeError, AttributeError, OSError):
-            # Never retry or silently count missing rows as successful.
-            result.update(status="query_failed", detected_operations=[], currently_verified_operations=[])
-        result["elapsed_ms"]=max(0,round((time.monotonic()-row_started)*1000))
-        counts[result["status"]] += 1
-        report["devices"].append(result)
+    page=rows[offset:offset+limit]
+    batch_timings={}
+    def failed(row):
+        return {"id":row["id"],"kind":row.get("kind") if row.get("kind") in ICON else "unknown",
+                "status":"query_failed","detected_operations":[],"currently_verified_operations":[]}
+    if batch:
+        # Bounded chunks of two, serialized. Same exact page identities as
+        # the ordinary directory; a changed/mismatched result fails closed.
+        for i in range(0,len(page),2):
+            chunk=page[i:i+2]; tick=time.monotonic()
+            args={"offset":offset+i,"limit":len(chunk)}
+            if room:args["room"]=room
+            try:
+                reply=read_command(link,"overview",args)
+                returned=reply.get("devices")
+                if (reply.get("total")!=len(rows) or not isinstance(returned,list) or
+                    len(returned)!=len(chunk) or any(x.get("device",{}).get("id")!=r["id"] for x,r in zip(returned,chunk))):
+                    raise LinkError("Snapshot page identity or size changed")
+                records=[]
+                for r,x in zip(chunk,returned):
+                    if x.get("state") not in {"on","off","measurement","unknown","unavailable","offline"}:
+                        raise LinkError("Unexpected community state")
+                    status=("unknown" if x["state"]=="unknown" else "unavailable" if x["state"] in {"unavailable","offline"} else "reported")
+                    # This independent backend cannot grant or detect write operations.
+                    records.append(audit_record(r,{"device":x["device"],"read_status":status,"physical_verification":False,
+                        "read_diagnostics":x.get("read_diagnostics",{}),"read_observation":x},values=values))
+                for k,v in audit_timing(reply.get("provider_batch_timing_ms")).items():
+                    agg=batch_timings.setdefault(k,{"sum_ms":0,"samples":0})
+                    agg["sum_ms"]+=v;agg["samples"]+=1
+            except (LinkError,ValueError,KeyError,TypeError,AttributeError,OSError):
+                records=[failed(r) for r in chunk]
+            elapsed=max(0,round((time.monotonic()-tick)*1000))
+            # The duration belongs to the chunk, not to each row independently.
+            report.setdefault("batch_elapsed_ms",[]).append(elapsed)
+            for result in records:
+                counts[result["status"]]+=1;report["devices"].append(result)
+    else:
+        for row in page:
+            row_started=time.monotonic()
+            try:
+                data=read_command(link,"compat",{"device_id":row["id"]})
+                result=audit_record(row,data,values=values)
+            except (LinkError,ValueError,KeyError,TypeError,AttributeError,OSError):
+                result=failed(row)
+            result["elapsed_ms"]=max(0,round((time.monotonic()-row_started)*1000))
+            counts[result["status"]]+=1;report["devices"].append(result)
+    if batch:report["provider_batch_timing_aggregate"]=batch_timings
     timings={}
     for result in report["devices"]:
         for key,value in result.get("provider_timing_ms",{}).items():
@@ -161,6 +225,8 @@ def pretty_audit(report):
            "📡 有回执 "+safe(counts["reported"])+"｜不可用 "+safe(counts["unavailable"])+"｜未知 "+safe(counts["unknown"])+"｜失败 "+safe(counts["query_failed"])]
     for row in report["devices"]:
         lines.append("  "+safe(row["id"])+" · "+safe(row["status"])+" · 检测能力 "+safe(", ".join(row["detected_operations"]) or "无"))
+        if "read_observation" in row:
+            lines.append("    🔎 "+safe(row["read_observation"]))
     if report["next_offset"] is not None:
         lines.append("➡️ 下一页 --offset "+safe(report["next_offset"]))
     lines.append("🔒 仅只读核验；未发送家电命令，未验证物理功能。")
@@ -272,7 +338,7 @@ def main():
     menu_parser=sub.add_parser("menu")
     menu_parser.add_argument("--control-token-file",type=Path,help="Optional, owner-approved foreground manual control")
     audit_parser=sub.add_parser("audit",help="只读分页验收设备回执与可检测能力")
-    audit_parser.add_argument("--room");audit_parser.add_argument("--offset",type=int,default=0);audit_parser.add_argument("--limit",type=int,default=5)
+    audit_parser.add_argument("--batch",action="store_true",help="独立社区后端有界双设备查询（仍逐台核对目录）");audit_parser.add_argument("--values",action="store_true",help="本地私有验收已核实读值，分享前脱敏");audit_parser.add_argument("--room");audit_parser.add_argument("--offset",type=int,default=0);audit_parser.add_argument("--limit",type=int,default=5)
     overview=sub.add_parser("overview")
     overview.add_argument("--room");overview.add_argument("--offset",type=int,default=0);overview.add_argument("--limit",type=int,default=5)
     d=sub.add_parser("devices");d.add_argument("--room");d.add_argument("--name");d.add_argument("--kind",choices=sorted(ICON))
@@ -310,7 +376,7 @@ def main():
                 control.check_manual()
             menu(link,control);return 0
         if a.command=="audit":
-            result=audit(link,a.offset,a.limit,a.room)
+            result=audit(link,a.offset,a.limit,a.room,batch=a.batch,values=a.values)
             print(json.dumps(result,ensure_ascii=False,allow_nan=False,indent=2) if a.json else pretty_audit(result))
             return 0 if result.get("all_page_reported") else 1
         args={}

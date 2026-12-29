@@ -206,3 +206,5 @@ Original MHomeBento source: MIT. Optional separately installed third-party progr
 ⚙️ [Native startup templates](STARTUP.md): owner-reviewed user-level configuration for macOS, Linux and Windows; no automatic activation or elevated service. OpenWrt retains unprivileged foreground setup.
 
 - 📊 Expanded independent read-only directory candidates (switch/outlet, night-light, occupancy/contact/motion sensors, TV) and bounded audit stage timings; actual device support remains unverified. See [community guide](COMMUNITY_CLOUD.md).
+
+🧪 Independent community updates: exact public-spec per-channel switch reads, night-light battery/illuminance, private `audit --values` and optional owner-only two-device `audit --batch`. See [community guide](COMMUNITY_CLOUD.md). Cloud writes remain disabled; actual latency and physical values require owner verification.

@@ -77,3 +77,8 @@
 
 ### 原生自启配置模板（待实机登录/重启验收）
 - macOS LaunchAgent、Linux systemd 用户服务和 Windows 当前用户登录任务只生成经过核验的模板，明确由使用者安装启用；启动时重新检查只读配置及其摘要、私有文件、精确本地端口。凭据不嵌入模板；不更改共享网络。OpenWrt 保持普通用户前台方式。
+
+### Unreleased — independent community read diagnostics
+- Verify complete switch-channel SIID/PIID topology against exact public MIoT specification; no combined power inference; invalid/missing values remain unknown.
+- Night-light battery and illuminance observations, optional private typed audit values.
+- Owner-only bounded two-device read session per snapshot while rechecking directory/identity separately for each target; no retry or cross-request reuse; scoped clients retain single reads. Batch timing records page-level phases; real speed improvement unverified.
