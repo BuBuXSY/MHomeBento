@@ -1,0 +1,12 @@
+{
+  "scenes": [
+    {
+      "id": "night_lighting",
+      "name": "夜间照明示例（仅经审核后加入配置）",
+      "actions": [
+        {"device_id":"living_room_light","operation":"brightness","value":20},
+        {"device_id":"room_fan","operation":"percentage","value":30}
+      ]
+    }
+  ]
+}

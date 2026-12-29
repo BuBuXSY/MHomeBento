@@ -1,0 +1,16 @@
+{
+  "backend": "mijia_cloud",
+  "allow_writes": false,
+  "dashboard_enabled": false,
+  "read_token_file": "read.token",
+  "control_token_file": "control.token",
+  "allowed_hosts": ["127.0.0.1:9271", "localhost:9271"],
+  "allowed_origins": [],
+  "cloud_home": "REPLACE_WITH_EXACT_OWNER_HOME",
+  "cloud_executable": "/opt/mijia-env/bin/mijia-mcp",
+  "cloud_state_dir": "mijia-state",
+  "cloud_config_file": "mijia-readonly.toml",
+  "cloud_auth_file": "mijia-state/auth.json",
+  "devices": [],
+  "scenes": []
+}

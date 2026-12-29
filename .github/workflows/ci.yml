@@ -1,0 +1,35 @@
+name: MHomeBento CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  offline-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install test and MIoT protocol dependencies
+        run: python -m pip install -r requirements-test.txt -r requirements-miot.txt
+      - name: Compile and test without real accounts or appliances
+        run: |
+          python -m py_compile mhomebento.py miot_spec.py cloud_bridge.py
+          python -m unittest -v
+          sh -n install.sh doctor.sh examples/mhomebento.procd
+          node --check web/app.js
+      - name: Validate dry-run and disposable demo installation
+        run: |
+          export DEST="$(mktemp -d)/mhomebento"
+          sh install.sh --prefix "$DEST"
+          test ! -e "$DEST"
+          sh install.sh --prefix "$DEST" --apply
+          python "$DEST/mhomebento.py" check --config "$DEST/config/config.json"
+          ! sh install.sh --prefix "$DEST" --apply

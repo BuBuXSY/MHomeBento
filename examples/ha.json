@@ -1,0 +1,55 @@
+{
+  "backend": "ha",
+  "allow_writes": false,
+  "read_token_file": "read.token",
+  "control_token_file": "control.token",
+  "ha_url": "https://homeassistant.example.invalid:8123",
+  "ha_token_file": "ha.token",
+  "allowed_hosts": [
+    "127.0.0.1:9271",
+    "localhost:9271"
+  ],
+  "allowed_origins": [],
+  "devices": [
+    {
+      "id": "living_room_light",
+      "name": "客厅灯",
+      "room": "客厅",
+      "kind": "light",
+      "entity_id": "light.example",
+      "allowed_ops": [
+        "power",
+        "brightness",
+        "color_temperature"
+      ]
+    },
+    {
+      "id": "room_fan",
+      "name": "风扇",
+      "room": "客厅",
+      "kind": "fan",
+      "entity_id": "fan.example",
+      "allowed_ops": [
+        "power",
+        "percentage"
+      ]
+    },
+    {
+      "id": "room_temperature",
+      "name": "温度计",
+      "room": "客厅",
+      "kind": "sensor",
+      "entity_id": "sensor.example",
+      "allowed_ops": []
+    },
+    {
+      "id": "robot_vacuum",
+      "name": "扫地机",
+      "room": "客厅",
+      "kind": "vacuum",
+      "entity_id": "vacuum.example",
+      "allowed_ops": []
+    }
+  ],
+  "scenes": []
+}

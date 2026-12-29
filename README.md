@@ -1,2 +1,163 @@
-# MHomeBento
-🏠 Lightweight Xiaomi Home MCP gateway for OpenWrt · Home Assistant, MIoT LAN, private AI access and safe device controls
+# 🏠 MHomeBento 0.3.0 · 米家智能家居 MCP 网关
+
+[English](README.en.md) · [更新记录](CHANGELOG.md) · [安全边界](SECURITY.md)
+
+![CI](https://github.com/BuBuXSY/MHomeBento/actions/workflows/ci.yml/badge.svg) ![MIT](https://img.shields.io/badge/license-MIT-green) 
+
+**OpenWrt 上运行的小型、可审计、默认只读的 MCP 网关。** 不需要在路由器上跑大模型，不需要 Docker 或数据库。当前为可测试原型，不是米家官方产品；未接入你的家中设备，没有部署到路由器。
+
+```text
+Muse / Codex / Claude 等 MCP 客户端
+                  │ HTTPS + Bearer token (Tailnet 私网)
+           Tailscale Serve（可选，已授权设备）
+                  │ http://127.0.0.1:9271/mcp
+          MHomeBento（OpenWrt）
+             ├─ demo：模拟设备
+             ├─ ha：Home Assistant REST → 小米官方 Xiaomi Home 集成 → 米家
+             ├─ miot_lan：python-miio → 已知型号、支持局域网 MIoT 的电器
+             └─ mijia_cloud：独立社区 MCP → 米家云（实验性只读）
+```
+
+## ✨ 选哪条路线？
+
+| 后端 | 路由器单机 | 设备覆盖 | 验证状态 |
+|---|---|---|---|
+| demo | 是，Python 标准库 | 模拟灯和温度 | 本地测试 |
+| ha | 需另有 Home Assistant，例如家中 Mac mini | 官方米家集成支持的设备；含网关/云端支持的型号 | 真实 MCP 客户端 + 模拟 HA REST |
+| mijia_cloud | 需 Python 3.11+ 和独立社区 MCP 依赖 | 已授权家庭中的已知设备状态（只读） | 真实上游工具握手与模拟数据，未登录或控制真实设备 |
+| miot_lan | 是，但需可运行 python-miio 的系统与合法设备 token | 明确型号、已核实 SIID/PIID 和范围、支持本地 MIoT 的普通灯/风扇开关及属性 | 真实 python-miio 0.5.12 API + 模拟协议传输测试；未测试实际电器 |
+
+米家官方 [Xiaomi Home for Home Assistant](https://github.com/XiaoMi/ha_xiaomi_home) 使用小米授权登录；本地控制取决于中枢网关、地区、设备型号与网络。HA 本身也有 [MCP Server](https://www.home-assistant.io/integrations/mcp_server/)；如果已有 HA 且不需要额外白名单网关，可以直接用现成官方 HA MCP。MHomeBento 的差异是轻量路由器端、自定义设备白名单和独立读写凭证。
+
+路由器模式不自动抓包、提取 token、绕过米家认证或扫描所有家庭设备；不保证所有米家设备可以路由器直连。社区 [python-miio](https://github.com/rytilahti/python-miio) 不是小米官方 SDK。社区云端 [mijia-mcp](https://pypi.org/project/mijia-mcp/) 依赖非官方云接口；v0.3 新增单独进程只读适配器，明确不开放登录/控制/场景工具、不直接保存米家账号密码。建议优先选择官方 Xiaomi Home/HA。
+
+## 🆕 v0.3.0 新增
+- 可选社区云端独立适配器：无需 HA，利用所有者单独安装并授权的 mijia-mcp 0.1.0；严格只读、精确家庭/DID/型号、排除共享设备，过滤返回的私密字段；授权由上游本机客户端处理。
+- 🏠 Web 家庭面板：本地 /dashboard、房间筛选、分页设备卡、状态及场景目录、退出清空令牌；不提供 Web 写操作，不存储令牌，不加载外部脚本。
+- 🧪 GitHub CI、完整中英文说明、安全边界、发布记录；没有真实账号、凭据或现场设备参与测试。
+
+## v0.2.0 功能
+- 米家专属设备导入：从已有 HA Xiaomi Home 获取实体与实际房间，生成只读候选；本地 import-preview 生成新配置供审核，保留原权限和场景、不覆盖配置。
+- 精确房间/名称搜寻，重复名称返回全部候选，能力查询区分检测到的能力、所有者允许的操作、当前可执行操作。
+- 色温（Kelvin）、亮度、风速范围与状态验证；HA 扫地机器人开始/暂停/回充，仅 feature flags 和当前状态支持且所有者逐项授权时可用。
+- MIoT 规格助手可查询官方公开规格或读取本地 JSON，列出 SIID/PIID、读写权限、范围、步长，唯一匹配才生成候选；不自动写入设备。
+- 安全场景：仅所有者预先配置的普通灯/风扇固定动作；预览、60 秒单次执行票据、全量预检、每设备再次验证，异常即中止，不自动回滚/重试。
+- 轻量安装脚本：默认预览，显式 --apply 才安装至新目录，默认只读模拟模式，不改系统和网络。
+
+## 🚀 先本地验证（不会控制电器）
+
+要求 Python 3.10+。可先运行 `sh install.sh --prefix /opt/mhomebento` 预览，确认没有目录冲突、具备依赖与空间后加 `--apply`；不会自动安装软件包或启动服务，已有目录一律拒绝覆盖。检查路由器内存与存储空间。OpenWrt 不同架构/版本的 Python 包拆分不同，先运行只读 `sh doctor.sh`。若缺 Python，审核本机软件源和可用空间后选择 `apk add python3 ca-bundle` 或旧版 `opkg install python3 ca-bundle`；不要在空间不足的路由器上强装。安装与部署由用户确认，脚本不自动改路由器。
+
+```sh
+python3 mhomebento.py init --dir ./config
+python3 mhomebento.py check --config ./config/config.json
+python3 mhomebento.py serve --config ./config/config.json
+```
+
+另一个终端验证，只有模拟查询。不要把 token 输出给聊天或提交到 Git：
+
+```sh
+TOKEN="$(cat ./config/read.token)"
+curl -fsS http://127.0.0.1:9271/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}'
+unset TOKEN
+```
+
+## 🔗 接入真实米家（需要所有者授权）
+
+### A. 官方米家集成（优先）
+在已有 Home Assistant 中安装 Xiaomi Home 集成，按官方流程授权米家账号，选择正确地区和家庭。查看实际 entity ID，创建专用 HA 用户及长效访问 token（不要使用管理员账号，按可用权限最小化）。HA token 本身可能具有比网关白名单更广的权限，应只保存在服务用户可读的 token 文件里；网关绝不会转发该 token。
+先备份 demo 配置，参考 `examples/ha.json` 修改 `config/config.json`，把自己的 HA token 安全存入 `config/ha.token`（文件权限 0600、归服务用户所有）。远程 HA 必须使用有可信证书的 HTTPS；同主机 loopback HTTP 才允许。默认禁用写操作。
+运行以下命令，将官方米家集成实体和 HA 房间整理为只读候选目录，然后生成新配置预览。默认只查询 Xiaomi Home，`--all-integrations` 是所有者明确选择的其他 HA 集成候选发现，不会猜房间。现有配置、设备授权和场景不会被覆盖，新设备 allowed_ops 始终为空，必须本地审核后才纳入、逐项授权。
+ 
+```sh
+python3 mhomebento.py discover --config ./config/config.json > ./config/directory.json
+# 选定设备（可以重复 --entity）；--all 明确将全部安全域候选标记为只读加入预览
+python3 mhomebento.py import-preview --config ./config/config.json --directory ./config/directory.json --entity light.example --output ./config/proposed.json
+```
+ 
+预览文件需和原配置同目录；手动审核与备份后才能替换原配置。目录/预览含家庭名称和实体 ID，不要上传公共仓库。
+支持白名单灯具和风扇的开关、亮度/风速、色温（设备状态必须证明支持），可选已处于制冷模式的空调 18–28°C 温度调整（设备明确报告摄氏温标才启用；不启动/改变模式）；传感器、窗帘、加湿器、媒体设备仅支持状态查询；扫地机器人开始、暂停、回充均需逐项授权且 HA 明确支持对应动作/当前状态，不能偷偷自动清扫。HA 状态回执并非独立物理确认。
+
+### B. 不装 HA 的局域网直连（实验性）
+使用兼容路由器的、单独安装的 `python-miio==0.5.12`（参考 requirements-miot.txt）（需验证依赖、架构和资源；小内存/MIPS 可改用 HA 后端）。仅配置本人设备、实际 RFC1918 IP、确切型号、手动核验的 MIoT 电源属性 SIID/PIID，以及通过合法方式获得的 32 位十六进制设备 token 本地文件（0600）。参考 `examples/miot-lan.json`；占位属性 [0,0] 会被拒绝，不能猜属性或把通用插座当灯。此版允许已核实普通灯/风扇开关，及已开机状态下的明确映射属性（亮度百分比、色温 Kelvin、风速百分比）；必须现场读取验证，不能盲填 SIID/PIID。尚无独立云端自动发现/扫码登录，不支持蓝牙、Zigbee 网关子设备直连。先读后验证实际状态和型号，再考虑允许写入。无自动试错控制。
+
+MIoT 规格查询例（公共型号，不涉及私人设备）：
+```sh
+python3 miot_spec.py --urn urn:miot-spec-v2:device:light:0000A001:xiaomi-lamp30:1
+# 或已经保存的官方规格
+python3 miot_spec.py --file /path/to/spec.json
+```
+返回属性、读写标记、范围和唯一匹配候选（不自动开通控制）。`miot_properties` 只允许经过所有者核验的 SIID/PIID 和原生百分比/Kelvin范围；参考 `examples/miot-lan.json`，其中无真实地址、型号或 token。
+
+### C. 米家云端独立接入（v0.3 实验性，只读）
+
+适合没有 HA、又需要通过米家云读取设备的场景。它使用社区、非官方 [mijia-mcp 0.1.0](https://github.com/hurole/mijia-mcp) 的公开 MCP 接口，云接口/风控变化可能导致不可用；用户名、密码、二维码、认证凭证始终留在上游客户端。路由器内存或架构不足时建议将独立适配器运行在家中受信主机，而非强装。
+ 
+1. 所有者独立安装固定版本的社区服务（Python 3.11+，先核对上游与依赖）及 `requirements-cloud.txt` 的客户端库。按照上游 README 在自己受信的本地 MCP 客户端完成扫码授权，选择正确地区/家庭。不在远程 AI 聊天粘贴 token 或二维码，不开放上游 MCP 公网地址。
+2. 准备专用私有状态目录（0700），上游 config TOML 与已授权 auth 文件（0600，服务用户所有）。参考 `examples/mijia-readonly.toml`：control.enabled、allow_dangerous、allow_scenes 三项 **均设为 false**。用户本地授权生成 auth 文件后才可以进入下一步。
+3. 使用 `examples/mijia-cloud.json`：填写 exact cloud_home、已安装 executable 的绝对路径及私有文件路径。allow_writes 必须为 false；config check 不启动上游进程、不访问账号。
+4. `discover --config ...` 在本地列已选择家庭的候选；`import-preview --config ... --directory ... --all --output ...` 生成新配置预览，所有新增设备始终只读。仅精确 DID、型号、家庭、类型吻合且非共享设备才可读。不会把上游原始响应、私密身份或凭据发给 AI。不可写，即使客户端尝试直接调用控制。
+5. 独立官方 OAuth（无需 HA 或社区依赖）尚未完成/验证；不冒充其他官方客户端、不反向提取账号凭据。建议优先使用 HA 官方米家集成。
+ 
+## 🖥️ Web 家庭面板（只读）
+ 
+Demo 初始化后启动服务，访问 `http://127.0.0.1:9271/dashboard`，本地输入 read.token。实际后端需所有者将 dashboard_enabled 设为 true 并填入明确的 allowed_hosts 和 allowed_origins（例如已授权的私有 HTTPS origin）。没有公网访问、无外部 JS、令牌只存在页面内存；退出清空状态。页面不执行家电操作，状态来自 MCP 只读工具，刷新由用户触发。
+ 
+## 🔐 连接 Muse 和其他 AI
+
+服务固定监听 127.0.0.1，只开放 /mcp。只用授权私有 Tailnet；**不要使用 Funnel、公网映射或放开 WAN 防火墙。** 在确认现有路由器 Serve/HTTPS 配置、不与其他服务冲突后，按 [Tailscale Serve 官方说明](https://tailscale.com/docs/features/tailscale-serve) 配置独立的私有 HTTPS 代理指向 127.0.0.1:9271。把实际代理转发的 Host（精确域名及端口，如需要）加入配置 allowed_hosts；默认拒绝浏览器 Origin，确有需求时精确允许可信来源。保持 Tailnet grants 最小化，仅许可负责控制的客户端。不要覆盖已有 Serve 配置。
+MCP 客户端需要能访问私网 HTTPS 且支持 Streamable HTTP + Bearer token。Muse 若运行于不在 Tailnet 的 SaaS 云中，不能直接访问私人 .ts.net 域名，应选受信本地客户端/官方连接能力，不能为此暴露家电接口到公网。
+示例配置（不同客户端字段名可能不同，务必使用其凭据存储）：
+```json
+{
+  "mcpServers": {
+    "mhomebento": {
+      "url": "https://your-router.your-tailnet.ts.net/mcp",
+      "headers": {"Authorization": "Bearer <在客户端安全存储中配置 read.token>"}
+    }
+  }
+}
+```
+
+- 默认用 read.token：只展示 list_devices / list_rooms / get_device_state / get_device_capabilities / get_home_snapshot / find_devices / list_scenes / preview_scene；全屋状态分页、按房间筛选，仅返回白名单设备。HA 本地候选发现不对 MCP 客户端开放。
+- 需要操作时由所有者亲自在 config.json 设 allow_writes = true，逐项 allowed_ops 并重启；只将独立 control.token 发给可信客户端的安全凭据字段。明确用户意图后才可操作。撤销授权：关闭 allow_writes、重启并轮换控制 token；不需要给 AI 小米密码、HA token、设备 token。
+- 不开放门锁、摄像头、报警器、加热器、通用插座、电源总闸、原始 RPC、任意命令、HA 任意原生场景/脚本或网络控制。不要在设备白名单伪装高风险电器。控制有 3 秒冷却、严格类型和范围、操作记录、读回校验；回执不确定时不自动重试。程序不会监听聊天或主动启动任何电器。
+- 作为小型原型，它不支持 OAuth、旧 SSE、2026-07-28 的新版无初始化协议或任意网络访问；仅已测试的 MCP Streamable HTTP 旧版握手与工具协议。无生产渗透测试；不要用于安全关键装置。低风险控制仍需本人确认授权和用途。
+
+## 🎬 安全场景
+
+`examples/scenes.json` 展示固定动作列表，仅普通灯/风扇，每个设备一个动作、最多五个设备。将对应场景配置本地加入 config.json 并确保每项设备动作已获授权。
+1. `list_scenes` 查场景。
+2. `preview_scene` 显示动作；控制 token 才可获得 60 秒单次 preview ID。预览不是用户同意。
+3. 用户明确要求执行时，控制客户端调用 `run_scene`。全体设备预检后逐项执行、读取回执；失败即停，明确显示未执行数，绝不自动回滚或重试。场景不支持门锁、摄像头、通用电源、任意 HA 物理联动、扫地机等其他设备；无自动化后台触发。
+
+## 🧩 OpenWrt 服务化
+
+`examples/mhomebento.procd` 只提供模板，未安装。先完成只读验收；确认 /opt 空间，已有专用低权限 mhomebento 用户及相应最小文件权限，按实际路径修改模板，再由所有者安装/启用 service。保留停止/删除服务和撤销凭证的方法。没有自动修改你的 WAN、ACL、路由、DNS 或 Tailscale。
+
+## ✅ 测试
+
+`python3 -m unittest -v`（SDK 集成测试需 `mcp` + `httpx`；路由器运行时无这些依赖）。
+44 项测试通过（Python 3.12，MCP SDK 1.29.0，python-miio 0.5.12），包括真实 MCP SDK 握手、授权、列表、读写回执；CLI init/check/serve 另行通过。HA 对接使用本机模拟 REST 服务，MIoT LAN 用真实库的方法及模拟协议传输测试，没有发出真实 UDP 控制指令。社区云端实际 mijia-mcp 0.1.0 握手和只读工具定义验证通过（未登录、未查询真实账号），模拟上游返回与权限校验通过。实际 OpenWrt、Muse、米家账号授权与电器未联调。
+
+## 🗺️ 功能演进路线（目标接近米家 App 与 HA，不宣称全量兼容）
+ 
+- 0.1 ✅ 网关、三后端、设备/房间目录、分页状态与属性、HA本地发现、普通灯/风扇/已制冷空调的受控操作。
+- 0.2 ✅ HA 米家实体与房间导入预览、官方 MIoT 规格检查、实时能力/范围验证、色温、扫地机控制、灯/风扇固定场景、预览安装。独立 MIoT 云端 OAuth、房间云同步仍需后续开发和授权。
+- 0.3 ✅ 社区云端独立只读接入、私有网页面板、GitHub CI、文档安全治理；仍需官方独立 OAuth、真实米家账号及现场设备验证。
+- 0.4 ⚙️ 扩展扫地机分区/吸力、窗帘、空气净化器、加湿器等型号，所有移动部件及设备能力分别做风险与真实验收；仅允许所有者审核过的安全场景、预览、审计与状态核验。
+- 0.5 🔔 事件订阅、离线提醒、历史记录、设备状态变化、授权撤销与配置备份；自动化默认只读，不让 AI 自行建立持续控制规则。
+- 0.6 📦 OpenWrt 专用包、跨架构 CI、资源限制、非管理员运行、可选 Web 配置向导。官方不开放或涉及隐私/安全的能力（监控视频、门锁等）不承诺替代米家 App。
+
+Refs: [MCP transport spec](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports), [HA REST API](https://developers.home-assistant.io/docs/api/rest/), [Official Xiaomi Home integration](https://github.com/XiaoMi/ha_xiaomi_home).
+
+## English quick start
+
+MHomeBento is an experimental, loopback-only MCP home gateway. It runs on Python 3.10+ (no third-party runtime libraries for demo or HA). Initialize with `python3 mhomebento.py init --dir config`, run `check`, then `serve --config config/config.json`. Use the generated read token for a private Streamable HTTP endpoint. Remote access requires a trusted HTTPS reverse proxy such as private Tailscale Serve and exact host validation. Real HA/Xiaomi Home or optional native LAN MIoT devices must be explicitly enrolled by their owner. Writes are off by default, with separate credentials and per-device operation allowlists. This is a prototype; not suitable for security-critical equipment.
+
+
+**许可证：** MHomeBento 原创代码采用 MIT；python-miio、社区 mijia-mcp 等另外安装的独立依赖保留各自许可证。

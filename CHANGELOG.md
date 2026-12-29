@@ -1,0 +1,14 @@
+# 📝 Changelog
+
+## 0.3.0 — experimental
+- Optional community Mi Home cloud MCP bridge (separate pinned upstream, strictly read-only, exact account home + device identity, no shared devices, no raw property or credential forwarding). Upstream real MCP handshake checked without signing in; account/device access not tested.
+- Local read-only dashboard with room filter, device cards, paging, scene directory and ephemeral read token. No device actions or credential persistence in the web interface.
+- Safe local cloud directory preview, explicit owner-only configuration, bilingual documentation, CI and security guidance. No server installation or live home account access performed.
+
+## 0.2.0
+- Official public MIoT spec inspection, property range/step checks, Xiaomi Home entity and room import preview.
+- Light color temperature, compatible LAN properties, HA robot vacuum actions, pre-enrolled light/fan scene preview and partial-failure handling.
+- OpenWrt install preview, explicit installation into a new directory, no overwrite.
+
+## 0.1.0
+- Loopback authenticated MCP gateway, demo/HA/local MIoT backends, device allowlist and distinct read/control token, operation readback.

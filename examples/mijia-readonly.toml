@@ -1,0 +1,6 @@
+# This is a sample for the separately installed community mijia-mcp.
+# Set its local state/auth paths as specified in docs; no credentials here.
+[control]
+enabled = false
+allow_dangerous = false
+allow_scenes = false
