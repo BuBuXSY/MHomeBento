@@ -21,7 +21,7 @@ jobs:
         run: python -m pip install -r requirements-test.txt -r requirements-miot.txt
       - name: Compile and test without real accounts or appliances
         run: |
-          python -m py_compile mhomebento.py mcp_client.py mhome.py miot_spec.py cloud_bridge.py lite_backend.py
+          python -m py_compile mhomebento.py mcp_client.py mhome.py miot_spec.py cloud_bridge.py lite_backend.py maintenance.py status_watch.py container_backend.py container_runtime.py package_editions.py miot_enrollment.py
           python -m unittest -v
           sh -n install.sh doctor.sh examples/mhomebento.procd
           node --check web/app.js
@@ -39,6 +39,14 @@ jobs:
           python "$DEST/mcp_client.py" --help
           python "$DEST/lite_backend.py" --help
           test -f "$DEST/LITE_BACKEND.md"
+          python "$DEST/maintenance.py" --help
+          python "$DEST/status_watch.py" --help
+          python "$DEST/container_backend.py" --help
+          test -f "$DEST/MAINTENANCE.md"
+          test -f "$DEST/STATUS_WATCH.md"
+          test -f "$DEST/CONTAINER.md"
+          python "$DEST/miot_enrollment.py" --help
+          test -f "$DEST/MIOT_NATIVE.md"
           export STAGE="$DEST-next"
           sh install.sh --prefix "$STAGE" --code-only
           test ! -e "$STAGE"
@@ -67,7 +75,7 @@ jobs:
       - name: Install only official-route test dependencies
         run: python -m pip install -r requirements-test.txt
       - name: Native credential, terminal, scoped grant and actual MCP SDK tests
-        run: python -m unittest -v test_platform test_terminal test_scoped test_remote test_standalone test_compatibility.CompatibilityTests.test_real_sdk_stdio_to_http_bridge
+        run: python -m unittest -v test_platform test_terminal test_scoped test_remote test_standalone test_maintenance test_status_watch test_package_editions test_miot_enrollment test_compatibility.CompatibilityTests.test_real_sdk_stdio_to_http_bridge
       - name: macOS install and staged upgrade
         if: runner.os == 'macOS'
         shell: bash
@@ -79,6 +87,14 @@ jobs:
           python "$DEST/mhomebento.py" check --config "$DEST/config/config.json"
           python "$DEST/lite_backend.py" --help
           test -f "$DEST/LITE_BACKEND.md"
+          python "$DEST/maintenance.py" --help
+          python "$DEST/status_watch.py" --help
+          python "$DEST/container_backend.py" --help
+          test -f "$DEST/MAINTENANCE.md"
+          test -f "$DEST/STATUS_WATCH.md"
+          test -f "$DEST/CONTAINER.md"
+          python "$DEST/miot_enrollment.py" --help
+          test -f "$DEST/MIOT_NATIVE.md"
           sh install.sh --prefix "$DEST-next" --code-only --apply
           test ! -e "$DEST-next/config"
           python "$DEST-next/mhomebento.py" check --config "$DEST/config/config.json"
@@ -98,6 +114,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native check failed' }
           python -X utf8 "$dest\lite_backend.py" --help
           if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath "$dest\LITE_BACKEND.md")) { throw 'Missing Lite package' }
+          foreach ($helper in @('maintenance.py','status_watch.py','container_backend.py','miot_enrollment.py')) {
+            python -X utf8 (Join-Path $dest $helper) --help
+            if ($LASTEXITCODE -ne 0) { throw 'Missing packaged helper' }
+          }
+          foreach ($doc in @('MAINTENANCE.md','STATUS_WATCH.md','CONTAINER.md','MIOT_NATIVE.md')) {
+            if (!(Test-Path -LiteralPath (Join-Path $dest $doc))) { throw 'Missing packaged guide' }
+          }
           $stage="$dest-next"
           .\install.ps1 -Prefix $stage -CodeOnly -Apply
           if (Test-Path -LiteralPath "$stage\config") { throw 'Code-only copied private config' }
@@ -131,3 +154,28 @@ jobs:
           busybox ash install.sh --prefix "$DEST-independent" --standalone --apply
           test ! -e "$DEST-independent/config/control.token"
           python "$DEST-independent/mhomebento.py" check --config "$DEST-independent/config/config.json"
+
+  release-editions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Create both source distributions (no user configuration)
+        run: |
+          python package_editions.py --out "$RUNNER_TEMP/mhomebento-distributions"
+          cd "$RUNNER_TEMP/mhomebento-distributions"
+          sha256sum -c SHA256SUMS
+          python -m zipfile -t MHomeBento-*-native.zip
+          python -m zipfile -t MHomeBento-*-container-source.zip
+          python -m zipfile -e MHomeBento-*-native.zip "$RUNNER_TEMP/native-extract"
+          cd "$RUNNER_TEMP/native-extract"/MHomeBento-*-native
+          sh install.sh --prefix "$RUNNER_TEMP/native-release-install" --standalone --apply
+          python "$RUNNER_TEMP/native-release-install/mhomebento.py" check --config "$RUNNER_TEMP/native-release-install/config/config.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mhomebento-two-source-editions
+          path: ${{ runner.temp }}/mhomebento-distributions/
+          if-no-files-found: error
+          retention-days: 14

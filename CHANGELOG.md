@@ -1,5 +1,12 @@
 # 📝 Changelog
 
+## 0.10.0
+- Two editions: native Python without Docker; optional owner-operated Docker gateway with external private configuration, loopback exposure and same authorization boundaries. Source-only ZIPs with SHA-256 checksums, built from an explicit allowlist.
+- Preview-first cold backup, checksum verification, restore into new directory, explicit upgrade planning, version-aware health checks. No service/network or destructive in-place updates; real HA database migration and physical power loss remain unverified.
+- Optional native community MIoT enrollment assistant for supported ordinary local lights/fans; exact model and public specification mapping, read-only preview/probe, owner-supplied device tokens only, no cloud login or credential extraction.
+- Opt-in foreground local status watcher, silent baseline, scoped read-only state transitions, bounded retry and recovery diagnostics. No external push or background control.
+- Record both original HA Lite A/B measurements (20.18% and 21.82% median RAM savings before Xiaomi authorization); documentation distinguishes runs and retains real-device limitations.
+
 ## 0.9.0
 - Optional genuine HA Lite Container deployment; local-only Docker diagnostics, preview-first setup, official pinned Xiaomi Home plugin, manual HA token validation and read-only enrollment preview. Measured pre-authorization memory reduction from 397.5 to 317.3 MiB; no real device credentials or devices tested.
 - Explicit independent runtime and install mode on POSIX and Windows; no HA dependency, fake device directory, control token, or upstream login. Two authenticated status tools while official household authorization remains unavailable.

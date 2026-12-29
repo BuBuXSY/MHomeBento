@@ -1,0 +1,118 @@
+# 🧰 MHomeBento 生命周期：安全升级、备份与恢复 / Lifecycle
+
+适用于 Linux、macOS、OpenWrt、Windows 原生 Python 3.10+，也适用于 Docker 版的**持久配置目录**。HA Lite 是另一个可选的官方 Home Assistant Container 后台，不是独立的米家登录协议。所有操作均由本机所有者执行。默认预览；不会自动停止/启动服务、升级镜像、安装程序、调用家电或修改防火墙/Tailscale。
+
+**重要：** 备份包括本地配置和令牌（HA Lite 还包括 HA 配置/数据库、授权和私人设备数据）；不是加密备份。新目录采用 POSIX 0700/0600 或私有 Windows NTFS ACL，仍须保存至所有者可访问的加密磁盘/离线存储，禁止上传到 GitHub、聊天、公开共享或容器构建上下文。SHA-256 只能核对内容是否变化，不能证明备份来源、操作者已停机或数据库一致性。恢复可能重新带回过期/撤销的访问令牌或旧权限，必须重新审查。
+
+## 1️⃣ 冷备份（原生与容器通用）
+
+配置目录是安装目录内的 `config/`（或用户专用挂载目录），不是整个 HOME、路由器根目录、镜像缓存或代码目录。仅支持 standalone、demo 和官方 HA gateway（历史可选 legacy 后端的外部凭据应单独手动审查）。选择一个新的私有快照目录，其父目录必须已存在。路径须使用真实物理绝对路径（macOS 如 `pwd -P`），拒绝符号链接、NTFS reparse point、hard link、UNC、目录穿越、冲突文件名和覆盖。
+
+Linux/macOS/OpenWrt 示例（以下路径只是示例，请改成实际部署）：
+
+```sh
+CFG="$(cd "$HOME/.local/mhomebento/config" && pwd -P)"
+SNAP="$(cd "$HOME" && pwd -P)/mhomebento-cold-backup-01"
+python3 maintenance.py backup --source "$CFG" --destination "$SNAP"
+# 使用原来的服务管理方式或 Docker Compose stop，确认所有写入者停止后：
+python3 maintenance.py backup --source "$CFG" --destination "$SNAP" --stopped --apply
+python3 maintenance.py verify --snapshot "$SNAP"
+```
+
+PowerShell（本地 NTFS）：
+
+```powershell
+$Cfg = Join-Path $env:LOCALAPPDATA 'MHomeBento\config'
+$Snap = Join-Path $env:LOCALAPPDATA 'MHomeBento-cold-backup-01'
+python -X utf8 maintenance.py backup --source $Cfg --destination $Snap
+# 停止 MHomeBento/容器及全部写入者后：
+python -X utf8 maintenance.py backup --source $Cfg --destination $Snap --stopped --apply
+python -X utf8 maintenance.py verify --snapshot $Snap
+```
+
+`--stopped` 仅是所有者的停机确认，不表示程序检测了服务状态。预览报告仅包含范围、数量与大小，不输出文件名、内容、令牌、设备 ID。程序拒绝读取配置引用的外部/绝对凭据路径。若有外部依赖，请迁移到专用私有配置目录后再备份。快照包含完整文件树和私有 `manifest.json`；备份后会重新核对文件集合、大小、SHA-256。默认上限 1024 MiB、2 万项；可调整 `--max-mib`（1–32768），执行前检查目标剩余空间，并预留元数据空间；仍需人工规划磁盘容量。以其他 UID 创建的不可读文件会明确失败，不自动切换 sudo 或改原权限。对不可信主机/同一用户恶意进程不提供并发隔离或加密保障。 Windows 使用原生文件句柄核对卷与 128 位文件 ID、链接数、reparse 状态、大小及原生最后写入/元数据变更/创建时间；拒绝无法读取可靠身份信息的文件系统，读取期间禁止共享写入/删除。
+
+中途磁盘故障、写入变化、进程中断时可能留下**新目标中的部分文件**，不会删除原数据，也不会自动清理；不要把部分目录当成有效备份。下次选新的目标；仅在 `verify` 成功后视为完整。在新主机迁移后可能需重新授权。
+
+## 2️⃣ 安全升级（双版本）
+
+### 🪶 原生
+1. 从可信项目 release 获取新源码，保留当前代码；核对版本、变更、来源、平台和校验信息。
+2. 完成上面的冷备份并核对。
+3. 对**可信源码**仅检查静态版本（不执行候选代码）并生成升级计划：
+
+```sh
+python3 maintenance.py upgrade-plan --kind native \
+  --current-version 0.9.0 --target-version 0.10.0 \
+  --snapshot "$SNAP" --candidate /absolute/trusted/mhomebento-source
+# 进入已核对的新版源码目录，用安装器预览、再 code-only：
+sh install.sh --code-only --prefix /absolute/mhomebento-next
+sh install.sh --code-only --prefix /absolute/mhomebento-next --apply
+```
+
+Windows 使用 `python -X utf8` 和 `install.ps1 -CodeOnly -Prefix ... [-Apply]`。规划命令不会执行候选源文件或自动下载。快照格式目前为 schema 1；不能导入未知格式。版本是所有者提供的当前/目标版本，静态版本检查不是来源、迁移或兼容性证明。请按版本发布说明核对配置变更。
+
+### 🐳 MHomeBento Docker 容器版
+配置保留在镜像外侧。升级前记录旧 Compose/部署元数据和**确切的旧镜像**（镜像 ID、版本/digest），不要使用 `latest` 或删除旧镜像。对于有仓库 digest 的正式镜像，生成只读升级计划：
+
+```sh
+python3 maintenance.py upgrade-plan --kind container \
+  --current-version 0.9.0 --target-version 0.10.0 --snapshot "$SNAP" \
+  --current-image 'REGISTRY/PROJECT:VERSION@sha256:OLD_64_HEX' \
+  --target-image 'REGISTRY/PROJECT:VERSION@sha256:NEW_64_HEX'
+```
+
+上面是占位字符串，必须使用实际核验过的完整镜像 digest；要求同一镜像仓库、与当前和目标明确版本匹配的标签、不同 digest；不会接受标签 `latest` 或可变标签替代 digest。若使用本机从源码构建的镜像，请遵循容器部署文档，保留人工核验的本地镜像 ID 和版本化 Compose，不能声称有官方 registry digest。保留原 Compose 与部署元数据于私有位置，备份仅复制**持久配置**。不替用户构建、pull、启动、停止或删除容器。
+
+### 🏠 HA Lite 后台（可选）
+使用专用 HA Lite 部署目录的完整冷备份，**先停止 MHomeBento gateway 和 HA 容器，并确认数据库写入停止**；不要在线直接复制 SQLite。
+
+```sh
+python3 maintenance.py backup --kind ha-lite --source "$DEST" --destination "$SNAP"
+# 由所有者停机；确认指定本地 Docker context 后，按原 compose 明确 stop：
+docker compose --project-directory "$DEST" -f "$DEST/compose.yaml" stop
+# 还需停止宿主机 gateway 及其他写入者
+python3 maintenance.py backup --kind ha-lite --source "$DEST" --destination "$SNAP" --stopped --apply
+python3 maintenance.py verify --snapshot "$SNAP"
+```
+
+仅接受 `lite_backend.py prepare` 生成的专用 schema 1 布局（`deployment.json`、`compose.yaml`、`config/`、`gateway/`、可选 `.gitignore`）；其他根级内容拒绝，须人工确认清理或迁移后再备份。配置/数据库可能由 Docker 容器 UID 拥有：若当前操作者不能读取，程序失败，不绕过权限。多数情况下也应采用 HA 官方备份/恢复机制；本地这里的文件快照不是 Home Assistant 官方全量备份格式，不承诺真实数据库迁移通过。
+
+升级必须核对目标官方 Home Assistant 版本、release notes、官方镜像 digest 和 Xiaomi Home 插件是否兼容，保留旧镜像、官方插件提交 SHA 和旧配置。规划命令 `--kind ha-lite --current-version 2026.12.4 --target-version YYYY.M.P --current-image ... --target-image ... --snapshot ...` 仅接受 `ghcr.io/home-assistant/home-assistant:版本@sha256:...` 且当前镜像需与备份元数据一致。它不会更新实际镜像/插件，不自动重写部署元数据；迁移须使用已验收并支持目标镜像/插件的 MHomeBento release 或按其官方升级说明手动部署。不可把升级后 HA 数据库直接换回旧 HA 镜像，因为可能不兼容。
+
+## 3️⃣ 恢复到新目录、手工切换和验证
+
+```sh
+REST="$(cd "$HOME" && pwd -P)/mhomebento-recovered-01"
+python3 maintenance.py restore --snapshot "$SNAP" --destination "$REST"
+python3 maintenance.py restore --snapshot "$SNAP" --destination "$REST" --apply
+# 对 gateway 快照：只校验本地配置，不连接真实设备。
+python3 maintenance.py check-config --dir "$REST"
+# HA Lite 完整快照的网关则位于 "$REST/gateway"
+```
+
+恢复不会覆盖已有旧配置；新输出重新建立私有权限，没有任何 daemon 被启动。检查恢复后的每台设备角色和权限、已撤销/过期 token、HA endpoint、Compose project name/host port/volume 路径。使用已审核的目标版本 `mhomebento.py check --config ...` 验证恢复副本；升级验证时先明确禁用写权限，重新审核后才恢复控制。若需要迁移配置 schema，使用目标版本明确支持的迁移方式，不手工猜字段或对旧数据就地迁移。容器版应使用经审查的新的持久目录，HA Lite 副本不能和原部署同时使用相同项目名与 host port，也不能并行使用同一米家授权。
+
+在所有者明确启用新版并手工启动后，从本机用只读 token 验证 MCP 运行版本与后端（只访问固定本地 loopback，不调用任何写工具，不打印设备/家庭或 token 内容）：
+
+```sh
+python3 maintenance.py check-live --dir "$REST" --port 9271 --expect-version 0.10.0
+# 官方 HA 设备目录需单独授权后验证：
+python3 mcp_client.py check --url http://127.0.0.1:9271/mcp \
+  --token-file "$REST/read.token" --require-real-directory
+```
+
+`check-config` 只能证明该工具当前版本的本地配置构造能够成功，缺少 HA 本地 token 会报告 pending，不是通过实际连接；`check-live` 只证明对应运行版本的 loopback MCP 和只读角色，不证明真实设备/HA 上游目录、开机自启或授权续期。最后一条须明确已授权且有登记的真实米家设备才会成功；独立模式则只能校验两项诊断工具。
+
+🛑 若新版验证失败：保持旧代码/镜像及原配置数据不变，停止失败的新版实例；回到旧版本与原未迁移配置，必要时先从旧快照恢复到另一新目录，再由所有者手动启动和复查；不能复用新版已迁移的数据库做旧版回滚。不要在未确认新实例停止情况下直接启动老实例，避免端口/项目名冲突和同时控制。**程序不会自动删除原数据、改写服务、自启、回滚物理家电动作或重放命令。**
+
+## 4️⃣ 断电恢复演练
+
+- 容器版用明确的本机 Docker Engine/Compose 服务及已审查的重启策略；Docker Desktop 还要求 VM 已成功启动。重启策略不等于宿主机一定自动开机。
+- 原生版由用户在选择的系统服务管理器中配置（Linux systemd / OpenWrt procd / macOS launchd / Windows 启动任务），必须保持原专用用户、固定版本路径及私有配置，勿在配置文件中内嵌令牌。项目不会自动写入服务、守护进程、启动项或重新授权。
+- 只在所有者许可、真实电器安全且不会影响其他家庭成员时模拟服务停止/启动；本机 `check-config` + `check-live` 复核，再分别核验真实目录、仅查看设备。未经所有者许可，不实测断电、远程控制或物理家电。
+- 若断电时发生不确定的写操作，不自动重试、不回放历史场景；先直接确认设备状态。
+
+## English summary
+
+The maintenance CLI uses new private directories and SHA-256 integrity manifests. `backup` and `restore` are previews by default. Actual backups require the operator to stop all writers and pass `--stopped --apply`; restore always requires a new destination. Snapshots include secrets and are **not encrypted**. Store them privately on encrypted storage, never in source control. For a container deployment snapshot its mounted configuration and retain exact Compose metadata and old image separately; for optional HA Lite cold-back up the dedicated deployment only. Validate official release notes, digests and plugin compatibility before switching manually. `upgrade-plan` produces a plan, not an upgrade; `check-live` verifies local MCP read role and version, not real device operation, upstream authorization or automatic boot. In case of failure retain old code/image and untouched old configuration; restore into a fresh directory if necessary. No automatic service, image, firewall, network or appliance changes. Actual physical OpenWrt hardware, live HA databases and household outages require separate owner-approved validation.

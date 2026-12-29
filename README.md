@@ -1,12 +1,26 @@
-# 🏠 MHomeBento 0.9.0 · 米家终端 / MCP
+# 🏠 MHomeBento 0.10.0 · 米家终端 / MCP
 
-[English](README.en.md) · [更新记录](CHANGELOG.md) · [安全边界](SECURITY.md) · [Lite 精简后台](LITE_BACKEND.md)
+[English](README.en.md) · [更新记录](CHANGELOG.md) · [安全边界](SECURITY.md) · [Lite 精简后台](LITE_BACKEND.md) · [🐳 容器版](CONTAINER.md) · [🛠️ 升级与恢复](MAINTENANCE.md) · [🔔 状态监控](STATUS_WATCH.md) · [🧪 原生 MIoT 实验](MIOT_NATIVE.md)
 
 ![CI](https://github.com/BuBuXSY/MHomeBento/actions/workflows/ci.yml/badge.svg) ![MIT](https://img.shields.io/badge/license-MIT-green) 
 
 **米家专用的轻量终端与 MCP 网关，面向 Linux / macOS / OpenWrt / Windows。** 像米家 App 一样查看已授权设备、房间、状态和常用控制；同一服务供 Muse/Codex 等 AI 连接。不做万能家庭自动化平台，不添加其他厂商独立协议，不在路由器运行大模型、Docker 或数据库。不是小米官方产品，不代表米家 App 全功能；真实设备仍需验收。
  
-## ⭐ v0.9 · 独立运行优先（真实米家授权待开放）
+## 📦 两种运行方式，同一套 MCP
+
+| | 🪶 原生版（无容器） | 🐳 容器版 |
+|---|---|---|
+| 运行环境 | Python 3.10+；Linux、macOS、Windows、OpenWrt | Docker / Compose；Linux 容器环境 |
+| 初始配置 | 默认预览，仅显式创建新私有目录 | 默认预览，私有配置与镜像分离 |
+| 真实米家 | 已有官方 HA 集成；可选本地 MIoT 实验，仅兼容灯/风扇 | 容器可达且经核验的官方 HA HTTPS 后台 |
+| 独立模式 | 未获官方米家账号授权，仅MCP诊断 | 同样仅MCP诊断，不自动启用真设备 |
+| 日常升级 | 新目录暂存代码、校验旧配置、人工切换 | 固定版本构建/镜像、私有配置备份、核验后人工切换 |
+
+下载：CI 的 `mhomebento-two-source-editions` 产物含版本化 `native.zip` 和 `container-source.zip` 及 `SHA256SUMS`。容器压缩包是可构建源码，不是已发布的镜像；自行从可信版本构建，保留旧镜像和配置。也可以在可信源码目录自行运行 `python3 package_editions.py --out /绝对路径/新目录` 生成两套压缩包与校验和，不会打包私有配置或令牌。
+
+**建议**：OpenWrt 或资源受限机器选原生版；Docker 主机选容器版。两种均不强制捆绑 HA，真正的官方米家账号授权只在 HA 完成；原生版还提供明确标为社区实验的本地 MIoT，使用所有者提供的精确设备信息与授权令牌，不需要 HA 但不是通用账号登录。容器版不能直接把宿主机环回地址当作容器自身的环回地址；参见 [容器部署文档](CONTAINER.md)。运行时分离与低内存不等于已取得官方授权。
+
+## ⭐ v0.10 · 双版本与独立运行（真实米家授权待开放）
 
 目标：`已获许可的米家官方授权 → MHomeBento → Tailscale 私网 HTTPS → Muse / Codex`。HA 不是核心运行依赖，只是目前支持真实米家设备的可选兼容路线。
 
@@ -17,7 +31,7 @@
 | `ha` | 是，可位于另一台主机 | 官方 Xiaomi Home 集成已授权并登记的支持设备 |
 | HA Lite（可选） | 真实精简 HA 容器 | 同 `ha`，一键预览、独立目录配置、官方插件及手动授权 |
 
-💡 [Lite Backend](LITE_BACKEND.md) 已在官方 HA 容器实验中将未授权阶段的内存中位数从 397.5 MiB 降至 317.3 MiB（约 20%），并提供独立可选部署，真实设备及局域网仍待验收。
+💡 [Lite Backend](LITE_BACKEND.md) 两轮官方 HA 容器未授权 A/B 实验均取得约 **20%–22%** 的内存节省。具体原始数据和运行链接见文档；真实设备及局域网仍待验收。
 
 **独立模式不是完成账号授权的米家客户端**：不用 HA 或其他平台即可启动、验证 MCP HTTP/stdio 链接，但不生成模拟设备、不生成控制 token、不宣称已连接米家，并且仅公布 `get_gateway_info` 与 `get_connection_status`。无官方授权时设备列表、控制、场景全部拒绝，不能将未知设备目录当作零台设备。
 
@@ -191,7 +205,7 @@ mhome.py 终端 / Muse / Codex 等 MCP 客户端
 | demo | 是，Python 标准库 | 模拟灯和温度 | 本地测试 |
 | ha | 需另有 Home Assistant，例如家中 Mac mini | 官方米家集成支持的设备；含网关/云端支持的型号 | 真实 MCP 客户端 + 模拟 HA REST |
 | mijia_cloud（历史实验，需显式启用） | 需 Python 3.11+ 和独立社区 MCP 依赖 | 已授权家庭中的已知设备状态（只读） | 真实上游工具握手与模拟数据，未登录或控制真实设备 |
-| miot_lan（历史实验，需显式启用） | 是，但需可运行 python-miio 的系统与合法设备 token | 明确型号、已核实 SIID/PIID 和范围、支持本地 MIoT 的普通灯/风扇开关及属性 | 真实 python-miio 0.5.12 API + 模拟协议传输测试；未测试实际电器 |
+| miot_lan（可选原生社区实验，[登记指南](MIOT_NATIVE.md)） | 是，但需可运行 python-miio 的系统与合法设备 token | 明确型号、已核实 SIID/PIID 和范围、支持本地 MIoT 的普通灯/风扇开关及属性 | 真实 python-miio 0.5.12 API + 模拟协议传输测试；未测试实际电器 |
 
 米家官方 [Xiaomi Home for Home Assistant](https://github.com/XiaoMi/ha_xiaomi_home) 使用小米授权登录；本地控制取决于中枢网关、地区、设备型号与网络。HA 本身也有 [MCP Server](https://www.home-assistant.io/integrations/mcp_server/)；如果已有 HA 且不需要额外白名单网关，可以直接用现成官方 HA MCP。MHomeBento 的差异是轻量路由器端、自定义设备白名单和独立读写凭证。
 

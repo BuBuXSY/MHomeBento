@@ -1,0 +1,71 @@
+name: Container edition
+on:
+  pull_request:
+    paths:
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'container_backend.py'
+      - 'container_runtime.py'
+      - 'test_container_backend.py'
+      - 'experiments/container/**'
+      - 'mhomebento.py'
+      - 'mcp_client.py'
+      - 'status_watch.py'
+      - 'package_editions.py'
+      - 'maintenance.py'
+      - 'CONTAINER.md'
+      - 'README.md'
+      - 'README.en.md'
+      - 'mhome.py'
+      - 'private_files.py'
+      - 'lite_backend.py'
+      - 'web/**'
+      - '.github/workflows/container-edition.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'container_backend.py'
+      - 'container_runtime.py'
+      - 'test_container_backend.py'
+      - 'experiments/container/**'
+      - 'mhomebento.py'
+      - 'mcp_client.py'
+      - 'status_watch.py'
+      - 'package_editions.py'
+      - 'maintenance.py'
+      - 'CONTAINER.md'
+      - 'README.md'
+      - 'README.en.md'
+      - 'mhome.py'
+      - 'private_files.py'
+      - 'lite_backend.py'
+      - 'web/**'
+      - '.github/workflows/container-edition.yml'
+permissions:
+  contents: read
+jobs:
+  docker-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Local preview and safety tests
+        run: python -m unittest -v test_container_backend
+      - name: Build disposable local Linux container
+        shell: bash
+        run: |
+          version="$(python mhomebento.py version)"
+          image="mhomebento:$version-smoke-${GITHUB_RUN_ID}"
+          python package_editions.py --out "$RUNNER_TEMP/container-dist"
+          python -m zipfile -e "$RUNNER_TEMP/container-dist/MHomeBento-$version-container-source.zip" "$RUNNER_TEMP/container-unpacked"
+          docker build --pull --tag "$image" "$RUNNER_TEMP/container-unpacked/MHomeBento-$version-container-source"
+          echo "SMOKE_IMAGE=$image" >> "$GITHUB_ENV"
+      - name: Verify actual published MCP, unprivileged mode, persistence and rollback
+        shell: bash
+        run: |
+          python -m experiments.container.smoke --root "$RUNNER_TEMP/mhomebento-container-lab" --image "$SMOKE_IMAGE"
