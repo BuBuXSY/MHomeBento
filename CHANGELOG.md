@@ -1,5 +1,12 @@
 # 📝 Changelog
 
+## 0.9.0
+- Optional genuine HA Lite Container deployment; local-only Docker diagnostics, preview-first setup, official pinned Xiaomi Home plugin, manual HA token validation and read-only enrollment preview. Measured pre-authorization memory reduction from 397.5 to 317.3 MiB; no real device credentials or devices tested.
+- Explicit independent runtime and install mode on POSIX and Windows; no HA dependency, fake device directory, control token, or upstream login. Two authenticated status tools while official household authorization remains unavailable.
+- Terminal and authenticated MCP bridge distinguish verified transport from real device directory access; strict optional real-directory check.
+- Document official Xiaomi developer authorization boundaries and the optional HA compatibility route; actual independent Xiaomi account authorization remains unimplemented.
+- Test standalone admission, denied operations, native installation, terminal/HTTP and actual MCP SDK; no real devices.
+
 ## 0.8.0
 - Independent expiring client credentials with exact per-device read and operation scopes, local generate/revoke previews; scene and batch tickets bound to credential.
 - Explicit foreground and MCP batch previews for 1–5 ordinary lights/fans; stop at uncertainty, no replay/automatic retry.

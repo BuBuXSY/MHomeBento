@@ -28,7 +28,7 @@ class TerminalTests(unittest.TestCase):
     def cli(self,*args):
         return subprocess.run([sys.executable,self.script,"--url",self.url,"--token-file",str(self.root/"read.token"),*args],capture_output=True,text=True)
     def test_terminal_real_cli_home_and_rooms(self):
-        r=self.cli("home");self.assertEqual(r.returncode,0,r.stderr);self.assertIn("MHomeBento 0.8.0",r.stdout)
+        r=self.cli("home");self.assertEqual(r.returncode,0,r.stderr);self.assertIn("MHomeBento 0.9.0",r.stdout)
         r=self.cli("rooms");self.assertEqual(r.returncode,0,r.stderr);self.assertIn("客厅",r.stdout)
     def test_terminal_exact_state_and_find(self):
         r=self.cli("--json","devices","--kind","light");self.assertEqual(r.returncode,0,r.stderr)
