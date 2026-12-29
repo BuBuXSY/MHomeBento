@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""MHomeBento 0.4.0: small, authenticated, allowlisted home MCP gateway."""
+"""MHomeBento 0.5.0: small, authenticated, allowlisted home MCP gateway."""
 import argparse
 import hmac
 import ipaddress
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -15,7 +16,7 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib import request, parse, error
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 MAX_BODY = 65536
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 DOMAINS = {"light", "fan", "climate", "sensor", "binary_sensor", "vacuum", "cover", "humidifier", "media_player"}
@@ -70,6 +71,8 @@ TOOLS = [
      "inputSchema":schema({"device_id":DEVICE_PARAM}, ["device_id"]), "annotations":{"readOnlyHint":True}},
     {"name":"list_rooms", "description":"List enrolled rooms and counts, with no physical actions.",
      "inputSchema":schema({}, []), "annotations":{"readOnlyHint":True}},
+    {"name":"get_device_compatibility","description":"Check one enrolled device's reported availability, detected operations, backend limitations and permission gaps. No command is sent.",
+     "inputSchema":schema({"device_id":DEVICE_PARAM}, ["device_id"]), "annotations":{"readOnlyHint":True}},
     {"name":"get_device_capabilities", "description":"Read enrolled device state and configured capabilities; not permission to act.",
      "inputSchema":schema({"device_id":DEVICE_PARAM}, ["device_id"]), "annotations":{"readOnlyHint":True}},
     {"name":"get_home_snapshot", "description":"Read a page of enrolled devices; room filter is exact; return unavailable instead of guessing.",
@@ -116,7 +119,7 @@ class HomeAssistant:
         except (error.URLError, TimeoutError, ValueError, OSError):
             raise Rejected("HA request failed or state uncertain; check device directly. No automatic write retry.")
     def normalize(self,raw,d):
-        if not isinstance(raw,dict) or raw.get("entity_id")!=d["entity_id"]:
+        if not isinstance(raw,dict) or raw.get("entity_id")!=d["entity_id"] or not isinstance(raw.get("state"),str):
             raise Rejected("Unexpected device response")
         attrs=raw.get("attributes",{})
         if not isinstance(attrs,dict):raise Rejected("Malformed device attributes")
@@ -195,7 +198,7 @@ class Demo:
         self.states={d["id"]:{"state":"off","attributes":{}} for d in devices}
         for d in devices:
             if d["kind"]=="light": self.states[d["id"]]["attributes"].update(brightness=0,supported_color_modes=["color_temp"],min_color_temp_kelvin=2000,max_color_temp_kelvin=6500,color_temp_kelvin=3000)
-            if d["kind"]=="fan": self.states[d["id"]]["attributes"]["percentage"]=0
+            if d["kind"]=="fan": self.states[d["id"]]["attributes"].update(percentage=0,supported_features=1)
             if d["kind"]=="vacuum": self.states[d["id"]]={"state":"docked","attributes":{"supported_features":8192|4|16}}
             if d["kind"]=="sensor": self.states[d["id"]]={"state":"24.1","attributes":{"unit_of_measurement":"°C"}}
             if d["kind"]=="climate": self.states[d["id"]]={"state":"cool","attributes":{"temperature":26,"current_temperature":27,"temperature_unit":"°C","min_temp":18,"max_temp":28}}
@@ -228,7 +231,7 @@ class MiotLan:
             if not re.fullmatch("[A-Za-z0-9_.-]{1,100}",d.get("model","")): raise Rejected("Exact device model required")
             p=d.get("power_property")
             if d["kind"] not in ("light","fan") or not isinstance(p,list) or len(p)!=2 or not all(integer(x,1,255) for x in p):
-                raise Rejected("MIoT LAN supports only verified light/fan power mappings in v0.1")
+                raise Rejected("MIoT LAN supports only verified light/fan power mappings")
             permitted={"brightness","color_temperature"} if d["kind"]=="light" else {"percentage"}
             props=d.get("miot_properties",{})
             if not isinstance(props,dict) or set(props)-permitted: raise Rejected("Invalid MIoT property map")
@@ -244,7 +247,11 @@ class MiotLan:
                 seen.add((si,pi))
             if set(d.get("allowed_ops",[]))-({"power"}|set(props)):
                 raise Rejected("MIoT operation must have a verified property mapping")
-            self.devices[d["id"]]=MiotDevice(ip=str(addr),token=token,timeout=3)
+            obj=MiotDevice(ip=str(addr),token=token,timeout=3)
+            # python-miio defaults to three resend attempts; disable command retries.
+            # Discovery/handshake may still make read-only discovery attempts.
+            obj.retry_count=0
+            self.devices[d["id"]]=obj
     def verified(self,d):
         obj=self.devices[d["id"]]
         if obj.info(skip_cache=True).model!=d["model"]:
@@ -390,7 +397,9 @@ class Gateway:
             if (room is not None and (not isinstance(room,str) or len(room)>120)) or (kind is not None and (not isinstance(kind,str) or kind not in DOMAINS)) or not integer(offset,0,10000) or not integer(limit,1,10):
                 raise Rejected("Invalid snapshot pagination")
             ds=[d for d in self.devices.values() if (room is None or d["room"]==room) and (kind is None or d["kind"]==kind)]
-            page=ds[offset:offset+limit]
+            # Cloud/MIoT operations may take seconds per device; limit read fan-out.
+            effective_limit=min(limit,{"demo":10,"ha":3,"miot_lan":1,"mijia_cloud":2}[self.kind])
+            page=ds[offset:offset+effective_limit]
             if self.kind=="ha":
                 data=self.backend.snapshot(page) if page else {}
             else:
@@ -400,7 +409,8 @@ class Gateway:
                     try: data[d["id"]]=self.read_device(d)
                     except Rejected: data[d["id"]]={"state":"unavailable","attributes":{}}
             return {"devices":[{"device":self.entry(d,role),**data[d["id"]]} for d in page],
-                    "total":len(ds),"next_offset":offset+limit if offset+limit<len(ds) else None,
+                    "total":len(ds),"next_offset":offset+len(page) if page and offset+len(page)<len(ds) else None,
+                    "page_size":effective_limit,
                     "page_status":page_status(list(data.values())),
                     "source":"reported device state, not independent physical verification"}
         if name=="find_devices":
@@ -412,11 +422,13 @@ class Gateway:
                      ("kind" not in args or d["kind"]==args["kind"])]
             return {"devices":matches,"ambiguous":len(matches)>1,"note":"If multiple matches, ask user to identify the exact device ID."}
         if name in {"list_scenes","preview_scene","run_scene"}:return self.scene_tool(name,args,role)
-        if name not in {"get_device_state","get_device_capabilities","set_device"}: raise Rejected("Unknown tool")
+        if name not in {"get_device_state","get_device_capabilities","get_device_compatibility","set_device"}: raise Rejected("Unknown tool")
         required={"device_id"} if name!="set_device" else {"device_id","operation","value"}
         if set(args)!=required or not isinstance(args["device_id"],str): raise Rejected("Unexpected or missing arguments")
         d=self.devices.get(args["device_id"])
         if d is None: raise Rejected("Unknown device ID; use list_devices")
+        if name=="get_device_compatibility":
+            return self.compatibility(d,role)
         if name=="get_device_state": return {"device":self.entry(d,role),**self.read_device(d)}
         if name=="get_device_capabilities":
             state=self.read_device(d)
@@ -426,6 +438,26 @@ class Gateway:
                     "note":"Not all enrolled operations are currently supported; execution revalidates actual state, ranges and access."}
         if role!="control" or not self.write_enabled: raise Rejected("Read-only token/mode")
         return self.execute(d,args["operation"],args["value"])
+
+    def compatibility(self,d,role):
+        restrictions={"demo":"Simulation only; no physical device.",
+                      "ha":"Depends on exact HA entity, current features, integration and connectivity.",
+                      "miot_lan":"Direct IP only; exact model and explicit property mapping; no BLE/Zigbee bridge.",
+                      "mijia_cloud":"Community cloud adapter: strictly read-only; upstream authorization and exact identity required."}
+        try:
+            observed=self.read_device(d)
+            status=next(k for k,v in page_status([observed]).items() if v)
+            caps=self.supported(d,observed,only_enrolled=False) if status=="reported" else {}
+        except (Rejected,ValueError,TypeError,AttributeError):
+            status="unavailable";caps={}
+        permitted=self.entry(d,role)["allowed_ops"]
+        return {"device":self.entry(d,role),"read_status":status,
+                "backend_limit":restrictions[self.kind],
+                "detected_operations":caps,"currently_verified_operations":{k:v for k,v in caps.items() if k in permitted},
+                "configured_but_not_detected":sorted(set(permitted)-set(caps)),
+                "write_access":bool(role=="control" and self.write_enabled and permitted),
+                "physical_verification":False,
+                "note":"Capability/state evidence only, not an action or guarantee. Never treat an unavailable or unknown device as off."}
 
     def check_value(self,d,op,v):
         if not isinstance(op,str) or op not in d.get("allowed_ops",[]): raise Rejected("Operation not enrolled")
@@ -439,23 +471,26 @@ class Gateway:
     def supported(self,d,before,only_enrolled=True):
         """Only operations supported by current device evidence, with narrowed ranges."""
         state=before.get("state");attrs=before.get("attributes",{})
-        if state in (None,"unknown","unavailable"):return {}
+        if not isinstance(state,str) or state in ("unknown","unavailable","offline","") or not isinstance(attrs,dict):return {}
         out={}
         if d["kind"] in {"light","fan"} and state in {"on","off"}:out["power"]={"type":"boolean"}
         if d["kind"]=="light" and self.kind!="miot_lan" and state in {"on","off"}:
             modes=attrs.get("supported_color_modes",[])
             if not isinstance(modes,list):modes=[]
-            if any(x in {"brightness","color_temp","hs","xy","rgb","rgbw","rgbww","white"} for x in modes):
+            if any(isinstance(x,str) and x in {"brightness","color_temp","hs","xy","rgb","rgbw","rgbww","white"} for x in modes):
                 out["brightness"]={"type":"integer","minimum":1,"maximum":100,"unit":"%"}
             lo=attrs.get("min_color_temp_kelvin");hi=attrs.get("max_color_temp_kelvin")
             if "color_temp" in modes and type(lo) is int and type(hi) is int and max(lo,1800)<=min(hi,7000):
                 out["color_temperature"]={"type":"integer","minimum":max(1800,lo),"maximum":min(7000,hi),"unit":"K"}
-        if d["kind"]=="fan" and self.kind!="miot_lan" and state in {"on","off"} and "percentage" in attrs:
+        if (d["kind"]=="fan" and self.kind!="miot_lan" and state in {"on","off"}
+                and type(attrs.get("supported_features")) is int and attrs["supported_features"]>=0 and attrs["supported_features"] & 1
+                and integer(attrs.get("percentage"),0,100)):
             out["percentage"]={"type":"integer","minimum":1,"maximum":100,"unit":"%"}
         if d["kind"]=="climate" and state=="cool" and attrs.get("temperature_unit") in {"°C","C"}:
             lo=attrs.get("min_temp");hi=attrs.get("max_temp")
-            if type(lo) in (int,float) and type(hi) in (int,float) and max(lo,18)<=min(hi,28):
-                out["cool_temperature"]={"type":"integer","minimum":max(18,lo),"maximum":min(28,hi),"unit":"°C"}
+            if type(lo) in (int,float) and type(hi) in (int,float) and math.isfinite(lo) and math.isfinite(hi) and max(lo,18)<=min(hi,28):
+                lower=math.ceil(max(18,lo));upper=math.floor(min(28,hi))
+                if lower<=upper:out["cool_temperature"]={"type":"integer","minimum":lower,"maximum":upper,"unit":"°C"}
         if self.kind=="mijia_cloud":return {}
         if self.kind=="miot_lan" and state=="on":
             # Direct MIoT property adjustment must NOT implicitly turn a device on.
@@ -684,7 +719,7 @@ def page_status(states):
     """A reported state is not an independent physical or online check."""
     counts={"reported":0,"unavailable":0,"unknown":0}
     for item in states:
-        state=item.get("state")
+        state=item.get("state") if isinstance(item,dict) else None
         if state in ("unavailable","offline"):counts["unavailable"]+=1
         elif not isinstance(state,str) or state in ("unknown",""):counts["unknown"]+=1
         else:counts["reported"]+=1

@@ -10,7 +10,7 @@ class Elem{
 class Option extends Elem{constructor(text,value){super();this.textContent=text;this.value=value;}}
 const nodes=Object.fromEntries(["status","devices","count","page","health","next","prev","refresh","rooms","kinds","scenes","backend","login","token","logout"].map(x=>[x,new Elem()]));
 let fail=false, requests=[];
-const report={total:12,next_offset:10,devices:[{device:{id:"lamp",kind:"light",name:"Demo lamp",room:"Study"},state:"off",simulated:true}],page_status:{reported:1,unavailable:0,unknown:0}};
+const report={total:3,next_offset:2,devices:[{device:{id:"lamp",kind:"light",name:"Demo lamp",room:"Study"},state:"off",simulated:true}],page_status:{reported:1,unavailable:0,unknown:0}};
 let deferred;
 async function fetch(url,opts){
   assert.equal(url,"/mcp");assert.equal(opts.credentials,"omit");
@@ -18,9 +18,9 @@ async function fetch(url,opts){
   assert.ok(["get_gateway_info","list_rooms","list_scenes","get_home_snapshot"].includes(name));
   requests.push({name,args});
   if(fail)return {ok:false};
-  const x=name==="get_gateway_info"?{backend:"demo",simulated:true,version:"0.4.0"}:
+  const x=name==="get_gateway_info"?{backend:"demo",simulated:true,version:"0.5.0"}:
     name==="list_rooms"?{rooms:[{room:"Study",devices:12}]}:name==="list_scenes"?{scenes:[]}:
-    args.offset===10?{...report,next_offset:null}:report;
+    args.offset===2?{...report,next_offset:null}:report;
   if(deferred&&name==="get_home_snapshot")await deferred.promise;
   return {ok:true,json:async()=>({result:{content:[{text:JSON.stringify(x)}]}})};
 }
@@ -29,9 +29,9 @@ vm.runInContext(fs.readFileSync("web/app.js","utf8"),context);
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 (async()=>{
   nodes.token.value="not-a-real-token";nodes.login.trigger("submit");await flush();
-  assert.match(nodes.backend.textContent,/0\.4\.0/);assert.equal(nodes.count.textContent,"12");
+  assert.match(nodes.backend.textContent,/0\.5\.0/);assert.equal(nodes.count.textContent,"3");
   assert.equal(nodes.devices.children.length,1);assert.match(nodes.health.textContent,/已报告 1/);
-  nodes.next.trigger("click");await flush();assert.deepEqual(requests.at(-1).args,{offset:10,limit:10});
+  nodes.next.trigger("click");await flush();assert.deepEqual(requests.at(-1).args,{offset:2,limit:10});
   assert.equal(nodes.next.disabled,true);assert.equal(nodes.prev.disabled,false);
   nodes.prev.trigger("click");await flush();assert.equal(requests.at(-1).args.offset,0);
   nodes.rooms.value="Study";nodes.kinds.value="light";nodes.kinds.trigger("change");await flush();
