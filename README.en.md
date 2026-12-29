@@ -1,6 +1,6 @@
-# 🏠 MHomeBento 0.10.0 · Mi Home Terminal / MCP
+# 🏠 MHomeBento 0.11.0 · Mi Home Terminal / MCP
 
-[简体中文](README.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Lite Backend](LITE_BACKEND.md) · [🐳 Container edition](CONTAINER.md) · [🛠️ Maintenance](MAINTENANCE.md) · [🔔 Status watch](STATUS_WATCH.md) · [🧪 Native MIoT lab](MIOT_NATIVE.md)
+[简体中文](README.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Lite Backend](LITE_BACKEND.md) · [🐳 Container edition](CONTAINER.md) · [🛠️ Maintenance](MAINTENANCE.md) · [🔔 Status watch](STATUS_WATCH.md) · [🧪 Native MIoT lab](MIOT_NATIVE.md) · [🔑 Independent community account](COMMUNITY_CLOUD.md)
 
 MHomeBento is an independent, experimental lightweight **Mi Home terminal and owner-controlled MCP gateway** for Linux, macOS, OpenWrt and Windows. Mi Home only; not a general smart home platform or official Xiaomi product. Connect an AI client to a home via a private HTTPS endpoint. It does not run an LLM, expose a public home network, or automatically control devices.
 
@@ -29,7 +29,11 @@ The CI artifact `mhomebento-two-source-editions` contains versioned native and c
 
 Prefer native on constrained routers; use the container edition on a suitable Docker host. Neither bundles or silently installs HA. Official Mi Home account authorization takes place in the genuine HA instance. Optional native [MIoT LAN enrollment](MIOT_NATIVE.md) uses community python-miio with an owner-supplied exact device token, for supported local lights/fans only; no HA needed for this experimental route. A container cannot treat the host's loopback address as its own; see the [container guide](CONTAINER.md).
 
-## ⭐ v0.10: two editions, independent runtime first
+## 🏠 Independent experimental routes (no Home Assistant)
+
+See [community account provider](COMMUNITY_CLOUD.md): an owner signs in using the independently installed mijiaAPI 5.0.0 QR flow, selects an exact home ID and reviews an enrolled read-only catalog. The upstream does not prove an unambiguous writable service or ownership, so cloud writes remain disabled. The [native LAN route](MIOT_NATIVE.md) supports exact owner-authorized IP/model/token and explicit control grants for ordinary supported lights/fans; extended sensor/purifier/humidifier mappings remain read-only. No actual household device or account was verified. Terminal now has paged whole-home overview, optional foreground owner-confirmed controls and per-device capabilities.
+
+## ⭐ v0.11: HA-independent providers and terminal experience
 
 Target: permitted official Mi Home account authorization → MHomeBento → private Tailscale HTTPS → Muse/Codex. HA is an optional compatibility backend, not a runtime requirement. **Standalone mode has no real Xiaomi account connection yet.** It exposes two diagnostic tools only, never creates demo devices or a control credential, and rejects all appliance operations. An unavailable device directory is unknown, not an empty real house.
 

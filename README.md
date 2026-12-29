@@ -1,6 +1,6 @@
-# 🏠 MHomeBento 0.10.0 · 米家终端 / MCP
+# 🏠 MHomeBento 0.11.0 · 米家终端 / MCP
 
-[English](README.en.md) · [更新记录](CHANGELOG.md) · [安全边界](SECURITY.md) · [Lite 精简后台](LITE_BACKEND.md) · [🐳 容器版](CONTAINER.md) · [🛠️ 升级与恢复](MAINTENANCE.md) · [🔔 状态监控](STATUS_WATCH.md) · [🧪 原生 MIoT 实验](MIOT_NATIVE.md)
+[English](README.en.md) · [更新记录](CHANGELOG.md) · [安全边界](SECURITY.md) · [Lite 精简后台](LITE_BACKEND.md) · [🐳 容器版](CONTAINER.md) · [🛠️ 升级与恢复](MAINTENANCE.md) · [🔔 状态监控](STATUS_WATCH.md) · [🧪 原生 MIoT 实验](MIOT_NATIVE.md) · [🔑 独立社区账号后端](COMMUNITY_CLOUD.md)
 
 ![CI](https://github.com/BuBuXSY/MHomeBento/actions/workflows/ci.yml/badge.svg) ![MIT](https://img.shields.io/badge/license-MIT-green) 
 
@@ -13,14 +13,20 @@
 | 运行环境 | Python 3.10+；Linux、macOS、Windows、OpenWrt | Docker / Compose；Linux 容器环境 |
 | 初始配置 | 默认预览，仅显式创建新私有目录 | 默认预览，私有配置与镜像分离 |
 | 真实米家 | 已有官方 HA 集成；可选本地 MIoT 实验，仅兼容灯/风扇 | 容器可达且经核验的官方 HA HTTPS 后台 |
-| 独立模式 | 未获官方米家账号授权，仅MCP诊断 | 同样仅MCP诊断，不自动启用真设备 |
+| 独立模式 | 未获官方米家账号授权，仅MCP诊断；另有独立社区云/局域网实验后端 | 同样的待授权诊断模式，不自动启用真设备 |
 | 日常升级 | 新目录暂存代码、校验旧配置、人工切换 | 固定版本构建/镜像、私有配置备份、核验后人工切换 |
 
 下载：CI 的 `mhomebento-two-source-editions` 产物含版本化 `native.zip` 和 `container-source.zip` 及 `SHA256SUMS`。容器压缩包是可构建源码，不是已发布的镜像；自行从可信版本构建，保留旧镜像和配置。也可以在可信源码目录自行运行 `python3 package_editions.py --out /绝对路径/新目录` 生成两套压缩包与校验和，不会打包私有配置或令牌。
 
-**建议**：OpenWrt 或资源受限机器选原生版；Docker 主机选容器版。两种均不强制捆绑 HA，真正的官方米家账号授权只在 HA 完成；原生版还提供明确标为社区实验的本地 MIoT，使用所有者提供的精确设备信息与授权令牌，不需要 HA 但不是通用账号登录。容器版不能直接把宿主机环回地址当作容器自身的环回地址；参见 [容器部署文档](CONTAINER.md)。运行时分离与低内存不等于已取得官方授权。
+**建议**：OpenWrt 或资源受限机器选原生版；Docker 主机选容器版。两种均不强制捆绑 HA，真正的官方米家账号授权只在 HA 完成；原生版还提供明确标为社区实验的独立账号后端和本地 MIoT，使用所有者提供的精确设备信息与授权令牌，不需要 HA 但不是通用账号登录。容器版不能直接把宿主机环回地址当作容器自身的环回地址；参见 [容器部署文档](CONTAINER.md)。运行时分离与低内存不等于已取得官方授权。
 
-## ⭐ v0.10 · 双版本与独立运行（真实米家授权待开放）
+## 🏠 不使用 HA 的两条实验路线
+
+- 🔑 [社区账号后端](COMMUNITY_CLOUD.md)：使用者自己安装独立上游 mijiaAPI 5.0.0 并扫码登录；选择准确家庭 ID、登记支持设备、通过 MCP/终端只读查询。上游不能可靠校验写入目标属性与共享设备所有权，暂不开放云写工具。该路线并非小米官方 SDK。
+- 🪶 [原生局域网 MIoT](MIOT_NATIVE.md)：不需要账号云登录或 HA，只对用户已获授权的具体 IP、令牌和精确型号进行只读探测。普通灯/风扇可明确逐设备批准支持的控制；温湿度、空气质量等扩展状态只读。实际兼容性取决于设备与网络。
+- 📟 终端新增全屋状态分页、按房间筛选、支持能力检查、可选现场手动控制菜单；所有控制前再检查能力并让操作者确认，不直接打开写权限。
+
+## ⭐ v0.11 · 无 HA 独立后端与终端体验
 
 目标：`已获许可的米家官方授权 → MHomeBento → Tailscale 私网 HTTPS → Muse / Codex`。HA 不是核心运行依赖，只是目前支持真实米家设备的可选兼容路线。
 

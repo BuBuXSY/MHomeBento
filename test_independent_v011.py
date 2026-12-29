@@ -1,0 +1,69 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch,MagicMock
+import mhomebento as h
+import mhome as terminal
+import community_backend as c
+import status_watch as watch
+from private_files import private_directory,write_private_new
+
+class IndependentTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name).resolve()/"config";private_directory(self.root)
+        write_private_new(self.root/"read.token","r"*40)
+        write_private_new(self.root/"control.token","c"*40)
+        self.row={"id":"community_lamp","community_did":"lamp1","model":"yeelink.light.lamp4",
+                  "category":"light","spec_type":"urn:miot-spec-v2:device:light:0000A001:yeelink-lamp4:1",
+                  "kind":"light","name":"Lamp","room":"Study","allowed_ops":[]}
+        self.cfg={"backend":"community_cloud","experimental_mi_home":True,"allow_writes":False,
+                  "read_token_file":"read.token","devices":[self.row],"clients":[]}
+    def test_provider_gateway_catalog_and_state(self):
+        with patch.object(c,"MijiaProvider") as provider:
+            p=provider.return_value;p.discover.return_value=[self.row]
+            p.read.return_value={"state":"on","attributes":{}}
+            g=h.Gateway(self.cfg,self.root)
+            status=g.tool("get_connection_status",{},"read")
+            self.assertEqual(status["directory_status"],"community_accessible")
+            self.assertEqual(status["enrolled_verified"],1)
+            self.assertFalse(status["device_control_available"])
+            self.assertEqual(g.tool("get_device_state",{"device_id":"community_lamp"},"read")["state"],"on")
+            self.assertNotIn("set_device",{t["name"] for t in g.tools("read")})
+            p.set.assert_not_called()
+    def test_read_only_cloud_grant_refused(self):
+        with self.assertRaises(h.Rejected):
+            h.Gateway(dict(self.cfg,allow_writes=True,control_token_file="control.token"),self.root)
+        bad=dict(self.row,allowed_ops=["power"])
+        with self.assertRaises(h.Rejected):
+            h.Gateway(dict(self.cfg,devices=[bad]),self.root)
+    def test_community_enrollment_preview(self):
+        config=dict(self.cfg,devices=[])
+        proposed,added=h.enrollment_preview(config,{"review_required":True,"candidates":[self.row]},["lamp1"])
+        self.assertEqual(len(added),1);self.assertEqual(added[0]["community_did"],"lamp1")
+        self.assertEqual(added[0]["allowed_ops"],[]);self.assertEqual(config["devices"],[])
+    def test_native_manual_control_catalog_not_broad_experimental(self):
+        # Mock transport only; verify exact backend gate, never call a real device.
+        link=object.__new__(terminal.ManualControlLink)
+        link.send=MagicMock()
+        link.rpc=MagicMock(side_effect=[{"protocolVersion":h.VERSIONS[0],"serverInfo":{"name":"MHomeBento"}},{"tools":[{"name":"set_device"}]}])
+        link.remote_tool=MagicMock();link.decode_tool=MagicMock(return_value={"mode":"control","scope":"experimental_mi_home","backend":"miot_lan"})
+        self.assertEqual(link.check_manual()["backend"],"miot_lan")
+        link.rpc=MagicMock(return_value={"protocolVersion":h.VERSIONS[0],"serverInfo":{"name":"MHomeBento"}})
+        link.decode_tool.return_value={"mode":"control","scope":"experimental_mi_home","backend":"community_cloud"}
+        from mcp_client import LinkError
+        with self.assertRaises(LinkError):link.check_manual()
+    def test_overview_pretty(self):
+        out=terminal.pretty("overview",{"total":1,"devices":[{"device":{"id":"lamp","kind":"light","room":"Study","name":"Lamp"},"state":"off"}]})
+        self.assertIn("全屋",out);self.assertIn("Study / Lamp",out);self.assertIn("off",out)
+    def test_watch_health_distinguishes_community_and_native(self):
+        for backend,state,raw in [
+          ("miot_lan","local_enrollment_ready",{"directory_status":"experimental_not_checked"}),
+          ("community_cloud","community_directory_ready",{"directory_status":"community_accessible","enrolled_verified":1,"enrolled_total":1})]:
+            link=MagicMock();link.check.return_value={"gateway":{"backend":backend,"scope":"experimental_mi_home","devices":1}}
+            with patch.object(watch,"read_tool",return_value={"backend":backend,"mcp_authenticated":True,**raw}):
+                report=watch.health(link)
+                self.assertTrue(report["ready"]);self.assertEqual(report["status"],state);self.assertFalse(report["real_directory_verified"])
+                self.assertFalse(watch.health(link,require_real=True)["ready"])
+if __name__=="__main__":unittest.main()

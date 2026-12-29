@@ -9,10 +9,10 @@ from mcp_client import LinkError, ReadLink
 from mhomebento import VERSIONS, OPS, VERSION
 
 OPERATIONS=sorted(set().union(*OPS.values()))
-ICON={"light":"💡","fan":"🌀","climate":"❄️","sensor":"🌡️","binary_sensor":"📟","vacuum":"🤖","cover":"🪟","humidifier":"💧","media_player":"🎵"}
+ICON={"light":"💡","fan":"🌀","climate":"❄️","sensor":"🌡️","binary_sensor":"📟","vacuum":"🤖","cover":"🪟","humidifier":"💧","air_purifier":"🌬️","media_player":"🎵"}
 READ_COMMANDS={"home":"get_gateway_info","rooms":"list_rooms","devices":"find_devices",
                "state":"get_device_state","compat":"get_device_compatibility","scenes":"list_scenes",
-               "auth":"get_connection_status","profile":"get_device_profile","room":"get_room_overview","history":"get_device_history"}
+               "auth":"get_connection_status","profile":"get_device_profile","room":"get_room_overview","history":"get_device_history","overview":"get_home_snapshot"}
 def safe(value):
     """Untrusted names/states cannot emit terminal escape sequences or control lines."""
     return "".join(ch if unicodedata.category(ch) not in {"Cc","Cf","Cs"} else "�" for ch in str(value))[:180]
@@ -43,18 +43,18 @@ def pretty(command,data):
         if data.get("xiaomi_account_status")=="awaiting_official_authorization":
             return "🔐 MCP 凭证已通过｜独立模式\n⏳ 米家官方账号授权尚未接入；未连接真实设备，不提供家电控制。"
         lines=["🔐 MCP 凭证已通过｜"+safe(data.get("backend","?")),
-               "📡 官方设备目录："+safe(data.get("directory_status","unknown")),
+               "📡 设备目录："+safe(data.get("directory_status","unknown")),
                "  已验证登记设备："+safe(data.get("enrolled_verified","—"))+" / "+safe(data.get("enrolled_total","—")),
-               "ℹ️ 不能由目录访问推断小米 OAuth 当前有效；账号授权仍在官方 HA 完成。"]
+               "ℹ️ 目录访问不等于账号授权或物理验证；社区后端需单独确认实际设备。"]
     elif command=="profile":
         lines=["🧩 "+safe(data.get("device",{}).get("name","?"))+" · "+safe(data.get("read_status","unknown")),
                "  "+safe(data.get("metadata_source","?"))]
         lines += ["  "+safe(k)+": "+safe(v) for k,v in data.get("metadata",{}).items()]
         lines += ["  检测能力："+safe(", ".join(data.get("detected_operations",{})) or "无")]
-    elif command=="room":
-        lines=["🏡 "+safe(data.get("room","?"))+" · "+safe(data.get("total",0))+" 台已登记设备",
+    elif command in {"room","overview"}:
+        lines=["🏡 "+safe(data.get("room","全屋已登记设备"))+" · "+safe(data.get("total",0))+" 台已登记设备",
                "  当前页：已回执 "+safe(data.get("page_status",{}).get("reported",0))+" · 不可用 "+safe(data.get("page_status",{}).get("unavailable",0))+" · 未知 "+safe(data.get("page_status",{}).get("unknown",0))]
-        lines += ["  "+safe(x.get("device",{}).get("name","?"))+"｜"+safe(x.get("state","unknown"))+"｜"+safe(x.get("device",{}).get("id","?")) for x in data.get("devices",[])]
+        lines += ["  "+ICON.get(x.get("device",{}).get("kind"),"📦")+" "+safe(x.get("device",{}).get("room","?"))+" / "+safe(x.get("device",{}).get("name","?"))+"｜"+safe(x.get("state","unknown"))+"｜"+safe(x.get("device",{}).get("id","?")) for x in data.get("devices",[])]
         if data.get("next_offset") is not None:lines.append("  下一页：--offset "+safe(data["next_offset"]))
     elif command=="history":
         lines=["📜 本次服务运行内的最近记录" if data.get("enabled") else "📜 历史记录未启用"]
@@ -85,8 +85,9 @@ class ManualControlLink(ReadLink):
         self.protocol=init["protocolVersion"]
         self.send({"jsonrpc":"2.0","method":"notifications/initialized"})
         info=self.decode_tool(self.remote_tool("get_gateway_info"))
-        if info.get("mode")!="control" or info.get("scope") not in {"xiaomi_home_only","simulation"}:
-            raise LinkError("Manual control requires the separately authorized control token and official Xiaomi Home or demo scope")
+        local_experimental=(info.get("scope")=="experimental_mi_home" and info.get("backend")=="miot_lan")
+        if info.get("mode")!="control" or not (info.get("scope") in {"xiaomi_home_only","simulation"} or local_experimental):
+            raise LinkError("Manual control requires the separately authorized control token and a supported owner-approved backend")
         tools=self.rpc("tools/list").get("tools",[])
         if not any(isinstance(x,dict) and x.get("name")=="set_device" for x in tools):
             raise LinkError("Gateway has no authorized set_device")
@@ -127,24 +128,47 @@ class ManualControlLink(ReadLink):
         if not confirm("\n".join(lines)):return {"status":"cancelled","message":"No command sent"}
         return self.decode_tool(self.rpc("tools/call",{"name":"run_batch","arguments":{"preview_id":ticket}}))
 
-def menu(link):
+def menu(link, control_link=None):
     if not sys.stdin.isatty():raise LinkError("Interactive menu requires a terminal; use a read subcommand instead")
     print(pretty("home",read_command(link,"home",{})))
     if link.info and link.info.get("scope")=="awaiting_official_authorization":
         print(pretty("auth",read_command(link,"auth",{})))
         return
     while True:
-        print("\n🏠 米家终端｜1 房间  2 设备  3 状态  4 能力  5 场景  6 型号  7 房间概览  8 历史  9 认证  0 退出")
+        print("\n🏠 米家终端｜1 房间  2 设备  3 状态  4 能力  5 场景  6 型号  7 房间概览  8 历史  9 认证  10 全屋状态"+("  11 手动控制" if control_link else "")+"  0 退出")
         choice=input("选择：").strip()
         if choice=="0":return
-        cmd={"1":"rooms","2":"devices","3":"state","4":"compat","5":"scenes","6":"profile","7":"room","8":"history","9":"auth"}.get(choice)
-        if not cmd:print("请选择 0–9");continue
+        if choice=="11" and control_link:
+            try:
+                device=input("精确设备 ID：").strip()
+                report=control_link.decode_tool(control_link.remote_tool("get_device_compatibility",{"device_id":device}))
+                caps=report.get("currently_verified_operations",{})
+                if not isinstance(caps,dict) or not caps:
+                    print("🛑 当前无可验证控制能力。");continue
+                print("可选操作："+safe(", ".join(caps)))
+                operation=input("精确操作：").strip()
+                if operation not in caps:raise LinkError("Unknown or unauthorized operation")
+                value=json.loads(input("值（JSON true/false 或整数）："))
+                result=control_link.control_once(device,operation,value,lambda prompt:(print(prompt),input("确认执行请输入 YES：").strip()=="YES")[1])
+                print("🔎 "+safe(result.get("status","uncertain")))
+            except (LinkError,ValueError,KeyError,TypeError):
+                print("⚠️ 请求失败或结果不确定；请检查实际状态，不自动重试。")
+            continue
+        cmd={"1":"rooms","2":"devices","3":"state","4":"compat","5":"scenes","6":"profile","7":"room","8":"history","9":"auth","10":"overview"}.get(choice)
+        if not cmd:print("请选择有效菜单项");continue
         args={}
         if cmd=="devices":
             room=input("房间（回车全部）：").strip()
             if room:args["room"]=room
         if cmd in {"state","compat","profile","history"}:args["device_id"]=input("精确设备 ID：").strip()
         if cmd=="room":args["room"]=input("精确房间名：").strip()
+        if cmd=="overview":
+            room=input("房间（回车全部）：").strip()
+            if room:args["room"]=room
+            off=input("分页偏移（回车为0）：").strip()
+            if off:
+                if not off.isdigit():print("无效偏移");continue
+                args["offset"]=int(off)
         try:print(pretty(cmd,read_command(link,cmd,args)))
         except LinkError:print("⚠️ 读取失败，请检查设备或网关；没有发送控制命令。")
 
@@ -154,7 +178,11 @@ def main():
     p.add_argument("--token-file",type=Path,default=Path("./config/read.token"))
     p.add_argument("--json",action="store_true",help="机器可读输出；菜单除外")
     sub=p.add_subparsers(dest="command",required=True)
-    for name in ("home","rooms","scenes","menu","auth"):sub.add_parser(name)
+    for name in ("home","rooms","scenes","auth"):sub.add_parser(name)
+    menu_parser=sub.add_parser("menu")
+    menu_parser.add_argument("--control-token-file",type=Path,help="Optional, owner-approved foreground manual control")
+    overview=sub.add_parser("overview")
+    overview.add_argument("--room");overview.add_argument("--offset",type=int,default=0);overview.add_argument("--limit",type=int,default=5)
     d=sub.add_parser("devices");d.add_argument("--room");d.add_argument("--name");d.add_argument("--kind",choices=sorted(ICON))
     for name in ("state","compat","profile"):sub.add_parser(name).add_argument("device")
     room=sub.add_parser("room");room.add_argument("room");room.add_argument("--offset",type=int,default=0);room.add_argument("--limit",type=int,default=5)
@@ -182,12 +210,19 @@ def main():
             print(json.dumps(result,ensure_ascii=False,allow_nan=False))
             return 0 if result.get("status") in {"state_matches","all_reported_states_match","cancelled"} else 1
         link=ReadLink(a.url,a.token_file);link.check()
-        if a.command=="menu":menu(link);return 0
+        if a.command=="menu":
+            control=None
+            if a.control_token_file:
+                if not sys.stdin.isatty() or not sys.stdout.isatty():raise LinkError("Manual menu requires an interactive terminal")
+                control=ManualControlLink(a.url,a.control_token_file)
+                control.check_manual()
+            menu(link,control);return 0
         args={}
         if a.command=="devices":args={k:v for k,v in (("room",a.room),("name",a.name),("kind",a.kind)) if v}
         if a.command in {"state","compat","profile","history"}:args["device_id"]=a.device
         if a.command=="history":args["limit"]=a.limit
         if a.command=="room":args={"room":a.room,"offset":a.offset,"limit":a.limit}
+        if a.command=="overview":args={"offset":a.offset,"limit":a.limit,**({"room":a.room} if a.room else {})}
         result=read_command(link,a.command,args)
         print(json.dumps(result,ensure_ascii=False,allow_nan=False,indent=2) if a.json else pretty(a.command,result))
         return 0

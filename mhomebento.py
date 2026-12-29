@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MHomeBento 0.10.0: small, authenticated, allowlisted home MCP gateway."""
+"""MHomeBento 0.11.0: small, authenticated, allowlisted home MCP gateway."""
 import argparse
 import hmac
 import ipaddress
@@ -18,10 +18,10 @@ from pathlib import Path
 from urllib import request, parse, error
 from private_files import PrivateFileError, verify_private, private_directory, write_private_new
 
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 MAX_BODY = 65536
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
-DOMAINS = {"light", "fan", "climate", "sensor", "binary_sensor", "vacuum", "cover", "humidifier", "media_player"}
+DOMAINS = {"light", "fan", "climate", "sensor", "binary_sensor", "vacuum", "cover", "humidifier", "media_player", "air_purifier"}
 ATTRS = {"brightness", "percentage", "temperature", "current_temperature",
          "temperature_unit", "unit_of_measurement", "hvac_modes", "min_temp", "max_temp",
          "supported_color_modes", "supported_features", "battery_level", "current_position",
@@ -29,7 +29,7 @@ ATTRS = {"brightness", "percentage", "temperature", "current_temperature",
          "percentage_step", "speed_count", "pm25", "pm10", "filter_life", "filter_life_remaining"}
 OPS = {"light": {"power", "brightness", "color_temperature"}, "fan": {"power", "percentage"},
        "climate": {"cool_temperature"}, "sensor": set(), "binary_sensor": set(),
-       "vacuum": {"vacuum_start","vacuum_pause","vacuum_dock"}, "cover": set(), "humidifier": set(), "media_player": set()}
+       "vacuum": {"vacuum_start","vacuum_pause","vacuum_dock"}, "cover": set(), "humidifier": set(), "media_player": set(), "air_purifier": set()}
 ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
 class Rejected(Exception):
@@ -385,11 +385,11 @@ class Gateway:
                 c.get("dashboard_enabled",False) is not False or c.get("history_enabled",False) is not False or
                 any(c.get(k,[])!=[] for k in ("devices","scenes","clients"))):
                 raise Rejected("Standalone pending official authorization: no device, control, history, upstream credential or dashboard configuration permitted")
-        if self.kind in {"miot_lan","mijia_cloud"} and c.get("experimental_mi_home") is not True:
+        if self.kind in {"miot_lan","mijia_cloud","community_cloud"} and c.get("experimental_mi_home") is not True:
             raise Rejected("Legacy experimental Mi Home adapter requires explicit experimental_mi_home=true; official Xiaomi Home (ha) is preferred")
         if os.name=="nt" and self.kind=="mijia_cloud":raise Rejected("Legacy community cloud adapter is POSIX-only; use official Xiaomi Home on Windows")
         self.write_enabled=c.get("allow_writes") is True
-        if self.kind=="mijia_cloud" and self.write_enabled:raise Rejected("Cloud backend is experimental and read-only")
+        if self.kind in {"mijia_cloud","community_cloud"} and self.write_enabled:raise Rejected("Community cloud is experimental and read-only")
         self.dashboard_enabled=c.get("dashboard_enabled") is True
         self.read_token=secret_file(base/c["read_token_file"])
         self.control_token=secret_file(base/c["control_token_file"]) if self.write_enabled else None
@@ -415,7 +415,11 @@ class Gateway:
                 if (not isinstance(d.get("cloud_did"),str) or not DID.fullmatch(d["cloud_did"]) or
                     not isinstance(d.get("model"),str) or not MODEL.fullmatch(d["model"]) or
                     CATEGORIES.get(d.get("category"))!=k or d.get("allowed_ops")):raise Rejected("Cloud device must have exact identity and no write permissions")
-            target=d.get("entity_id") if self.kind=="ha" else d.get("ip") if self.kind=="miot_lan" else d.get("cloud_did") if self.kind=="mijia_cloud" else i
+            if self.kind=="community_cloud":
+                from community_backend import check_identity,BridgeError
+                try:check_identity(d)
+                except BridgeError:raise Rejected("Community cloud device requires exact selected identity and read-only mapping") from None
+            target=d.get("entity_id") if self.kind=="ha" else d.get("ip") if self.kind=="miot_lan" else d.get("cloud_did") if self.kind=="mijia_cloud" else d.get("community_did") if self.kind=="community_cloud" else i
             if not isinstance(target,str) or target in backend_ids:raise Rejected("Duplicate or invalid backend device target")
             backend_ids.add(target)
             d=dict(d)
@@ -426,11 +430,17 @@ class Gateway:
         elif self.kind=="ha":
             cfg=dict(c,ha_token_file=str(base/c["ha_token_file"]))
             self.backend=HomeAssistant(cfg)
-        elif self.kind=="miot_lan": self.backend=MiotLan(self.devices.values())
+        elif self.kind=="miot_lan":
+            from miot_lan_extended import MiotLanExtended
+            self.backend=MiotLanExtended(self.devices.values(),ordinary_cls=MiotLan,rejected_cls=Rejected,token_reader=secret_file)
         elif self.kind=="mijia_cloud":
             from cloud_bridge import CommunityMijia,BridgeError
             try:self.backend=CommunityMijia(c,base)
             except BridgeError as e:raise Rejected(str(e)) from None
+        elif self.kind=="community_cloud":
+            from community_backend import MijiaProvider,BridgeError
+            try:self.backend=MijiaProvider(c,base)
+            except BridgeError:raise Rejected("Configure the separate owner-operated community provider first") from None
         else: raise Rejected("Unknown backend")
         self.history_enabled=c.get("history_enabled") is True
         history_limit=c.get("history_limit",256)
@@ -439,7 +449,7 @@ class Gateway:
         self.clients={}
         raw_clients=c.get("clients",[])
         if not isinstance(raw_clients,list) or len(raw_clients)>32:raise Rejected("At most 32 independent client credentials")
-        if raw_clients and self.kind not in {"demo","ha"}:raise Rejected("Scoped clients supported only on official Xiaomi Home or demo")
+        if raw_clients and self.kind not in {"demo","ha","miot_lan","community_cloud"}:raise Rejected("Scoped clients unsupported by this backend")
         tokens={self.read_token}
         if self.control_token:tokens.add(self.control_token)
         for spec in raw_clients:
@@ -522,7 +532,7 @@ class Gateway:
         return data
     def read_device(self,d):
         try:
-            if self.kind=="mijia_cloud":
+            if self.kind in {"mijia_cloud","community_cloud"}:
                 from cloud_bridge import BridgeError
                 try:data=self.backend.read(d)
                 except BridgeError:raise Rejected("Cloud device state unavailable; verify local authorization") from None
@@ -549,6 +559,13 @@ class Gateway:
                     except Rejected:pass
                 out.update(directory_status="accessible",enrolled_verified=matched,enrolled_bound=bound,enrolled_total=len(self.visible_devices(role)))
             except Rejected:out["directory_status"]="unavailable"
+        elif self.kind=="community_cloud":
+            try:
+                rows=self.backend.discover()
+                by_id={r["community_did"]:r for r in rows}
+                matched=sum(1 for d in self.visible_devices(role) if (r:=by_id.get(d.get("community_did"))) and all(r.get(k)==d.get(k) for k in ("model","spec_type","category","kind")))
+                out.update(directory_status="community_accessible",enrolled_verified=matched,enrolled_total=len(self.visible_devices(role)),ha_required=False,device_control_available=False,note="Community provider directory accessible; account permission and physical device status not independently verified. Read-only cloud.")
+            except Exception:out.update(directory_status="unavailable",ha_required=False,device_control_available=False)
         else:out["directory_status"]="experimental_not_checked"
         return out
     def device_profile(self,d,role):
@@ -631,7 +648,7 @@ class Gateway:
                 raise Rejected("Invalid snapshot pagination")
             ds=[d for d in self.visible_devices(role) if (room is None or d["room"]==room) and (kind is None or d["kind"]==kind)]
             # Cloud/MIoT operations may take seconds per device; limit read fan-out.
-            effective_limit=min(limit,{"demo":10,"ha":3,"miot_lan":1,"mijia_cloud":2}[self.kind])
+            effective_limit=min(limit,{"demo":10,"ha":3,"miot_lan":1,"mijia_cloud":2,"community_cloud":1}[self.kind])
             page=ds[offset:offset+effective_limit]
             if self.kind=="ha":
                 data=self.backend.snapshot(page) if page else {}
@@ -678,8 +695,9 @@ class Gateway:
     def compatibility(self,d,role):
         restrictions={"demo":"Simulation only; no physical device.",
                       "ha":"Depends on exact HA entity, current features, integration and connectivity.",
-                      "miot_lan":"Direct IP only; exact model and explicit property mapping; no BLE/Zigbee bridge.",
-                      "mijia_cloud":"Community cloud adapter: strictly read-only; upstream authorization and exact identity required."}
+                      "miot_lan":"Experimental local MIoT: exact model and property mapping; extended sensor/purifier/humidifier entries read-only; no BLE/Zigbee bridge.",
+                      "mijia_cloud":"Community cloud adapter: strictly read-only; upstream authorization and exact identity required.",
+                      "community_cloud":"Independent community cloud provider: only selected exact home and device identity, read-only; physical control not verified."}
         try:
             observed=self.read_device(d)
             status=next(k for k,v in page_status([observed]).items() if v)
@@ -706,6 +724,7 @@ class Gateway:
 
     def supported(self,d,before,only_enrolled=True):
         """Only operations supported by current device evidence, with narrowed ranges."""
+        if self.kind=="miot_lan" and "miot_read_properties" in d:return {}
         state=before.get("state");attrs=before.get("attributes",{})
         if not isinstance(state,str) or state in ("unknown","unavailable","offline","") or not isinstance(attrs,dict):return {}
         out={}
@@ -727,7 +746,7 @@ class Gateway:
             if type(lo) in (int,float) and type(hi) in (int,float) and math.isfinite(lo) and math.isfinite(hi) and max(lo,18)<=min(hi,28):
                 lower=math.ceil(max(18,lo));upper=math.floor(min(28,hi))
                 if lower<=upper:out["cool_temperature"]={"type":"integer","minimum":lower,"maximum":upper,"unit":"°C"}
-        if self.kind=="mijia_cloud":return {}
+        if self.kind in {"mijia_cloud","community_cloud"}:return {}
         if self.kind=="miot_lan" and state=="on":
             # Direct MIoT property adjustment must NOT implicitly turn a device on.
             for op,rng in before.get("verified_miot_ranges",{}).items():
@@ -961,11 +980,11 @@ def init(p,mode="demo"):
 
 def enrollment_preview(config, directory, selected):
     backend=config.get("backend")
-    if backend not in {"ha","mijia_cloud"}:raise Rejected("Import preview requires HA or read-only cloud backend")
+    if backend not in {"ha","mijia_cloud","community_cloud"}:raise Rejected("Import preview requires HA or read-only cloud backend")
     if not isinstance(directory,dict) or directory.get("review_required") is not True or not isinstance(directory.get("candidates"),list):
         raise Rejected("Invalid discovery file")
     candidates={}
-    target_key="entity_id" if backend=="ha" else "cloud_did"
+    target_key="entity_id" if backend=="ha" else "community_did" if backend=="community_cloud" else "cloud_did"
     for row in directory["candidates"]:
         if not isinstance(row,dict):continue
         entity=row.get(target_key);kind=row.get("kind")
@@ -976,6 +995,13 @@ def enrollment_preview(config, directory, selected):
             ha_id=row.get("ha_device_id")
             if ha_id is not None and (not isinstance(ha_id,str) or not re.fullmatch(r"[a-fA-F0-9]{32}",ha_id)):continue
             extra={"ha_device_id":ha_id}
+        elif backend=="community_cloud":
+            from community_backend import check_identity,BridgeError
+            import hashlib
+            try:check_identity(row)
+            except BridgeError:continue
+            ident="community_"+hashlib.sha256(entity.encode()).hexdigest()[:16]
+            extra={"model":row["model"],"category":row["category"],"spec_type":row["spec_type"]}
         else:
             from cloud_bridge import DID,MODEL,CATEGORIES
             import hashlib
@@ -1087,7 +1113,7 @@ def main():
     i=sub.add_parser("init"); i.add_argument("--dir",type=Path,default=Path("./mhomebento-config")); i.add_argument("--mode",choices=["demo","standalone"],default="demo")
     s=sub.add_parser("serve");s.add_argument("--config",type=Path,required=True);s.add_argument("--port",type=int,default=9271)
     c=sub.add_parser("check");c.add_argument("--config",type=Path,required=True)
-    d=sub.add_parser("discover");d.add_argument("--config",type=Path,required=True);d.add_argument("--all-integrations",action="store_true",help=argparse.SUPPRESS)
+    d=sub.add_parser("discover");d.add_argument("--config",type=Path,required=True);d.add_argument("--all-integrations",action="store_true",help=argparse.SUPPRESS);d.add_argument("--output",type=Path,help="Write a new private directory file next to configuration")
     imp=sub.add_parser("import-preview");imp.add_argument("--config",type=Path,required=True);imp.add_argument("--directory",type=Path,required=True);imp.add_argument("--output",type=Path,required=True)
     choose=imp.add_mutually_exclusive_group(required=True);choose.add_argument("--entity",action="append");choose.add_argument("--all",action="store_true")
     e=sub.add_parser("device-preview",help="Local rename/move/revoke/remove preview; never grants permissions")
@@ -1116,7 +1142,7 @@ def main():
             return
         g=Gateway(config,path.parent)
         if args.command=="client-preview":
-            if g.kind not in {"demo","ha"}:raise Rejected("Scoped client management supports official Xiaomi Home or demo")
+            if g.kind not in {"demo","ha","miot_lan","community_cloud"}:raise Rejected("Scoped client management unsupported by this backend")
             if args.output.resolve().parent!=path.parent or args.output.exists() or args.output.is_symlink():
                 raise Rejected("Preview must be a new file next to config")
             proposed,token_name=client_preview(config,args.client,args.device,args.allow,args.expires_hours,args.revoke)
@@ -1139,13 +1165,17 @@ def main():
             return
         if args.command=="discover":
             if g.kind=="ha":candidates=g.backend.discover(args.all_integrations)
-            elif g.kind=="mijia_cloud":
+            elif g.kind in {"mijia_cloud","community_cloud"}:
                 if args.all_integrations:raise Rejected("Cloud discovery restricted to exact configured home")
                 from cloud_bridge import BridgeError
                 try:candidates=g.backend.discover()
                 except BridgeError:raise Rejected("Cloud discovery failed; verify owner authorization locally") from None
             else:raise Rejected("Discovery supports HA and optional read-only cloud backend")
-            print(json.dumps({"review_required":True,"candidates":candidates},ensure_ascii=False,indent=2))
+            directory={"review_required":True,"candidates":candidates}
+            if args.output:
+                new_preview_file(path,args.output,directory)
+                print(json.dumps({"private_directory_saved":True,"candidates":len(candidates),"review_required":True}))
+            else:print(json.dumps(directory,ensure_ascii=False,indent=2))
             return
         server=HTTPServer(("127.0.0.1",args.port),Handler); server.gateway=g
         logging.info("MHomeBento %s loopback=%s backend=%s writes=%s",VERSION,args.port,g.kind,g.write_enabled)

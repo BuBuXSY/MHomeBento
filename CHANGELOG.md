@@ -1,5 +1,11 @@
 # 📝 Changelog
 
+## 0.11.0
+- Optional independent community account provider (mijiaAPI 5.0.0 separate executable, upstream owner QR login, home selection, exact device/model/spec catalog and read-only properties). No proprietary cloud auth code copied; no ambiguous/shared cloud writes and no real accounts tested.
+- Native MIoT read-only sensor, humidifier and air purifier capability extensions; preview-first owner-approved grants for ordinary lights and fans, separate control token, live read-only capability checks.
+- Paged whole-home terminal overview, scoped independent native/read-only community client access, optional explicitly confirmed foreground manual control and local status watcher.
+- Native and container distributions remain separate; the container image intentionally does not embed community login components.
+
 ## 0.10.0
 - Two editions: native Python without Docker; optional owner-operated Docker gateway with external private configuration, loopback exposure and same authorization boundaries. Source-only ZIPs with SHA-256 checksums, built from an explicit allowlist.
 - Preview-first cold backup, checksum verification, restore into new directory, explicit upgrade planning, version-aware health checks. No service/network or destructive in-place updates; real HA database migration and physical power loss remain unverified.

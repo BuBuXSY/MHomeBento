@@ -21,7 +21,7 @@ jobs:
         run: python -m pip install -r requirements-test.txt -r requirements-miot.txt
       - name: Compile and test without real accounts or appliances
         run: |
-          python -m py_compile mhomebento.py mcp_client.py mhome.py miot_spec.py cloud_bridge.py lite_backend.py maintenance.py status_watch.py container_backend.py container_runtime.py package_editions.py miot_enrollment.py
+          python -m py_compile mhomebento.py mcp_client.py mhome.py miot_spec.py cloud_bridge.py lite_backend.py maintenance.py status_watch.py container_backend.py container_runtime.py package_editions.py miot_enrollment.py miot_lan_extended.py community_backend.py community_setup.py native_grant.py
           python -m unittest -v
           sh -n install.sh doctor.sh examples/mhomebento.procd
           node --check web/app.js
@@ -47,6 +47,9 @@ jobs:
           test -f "$DEST/CONTAINER.md"
           python "$DEST/miot_enrollment.py" --help
           test -f "$DEST/MIOT_NATIVE.md"
+          python "$DEST/community_setup.py" --help
+          python "$DEST/native_grant.py" --help
+          test -f "$DEST/COMMUNITY_CLOUD.md"
           export STAGE="$DEST-next"
           sh install.sh --prefix "$STAGE" --code-only
           test ! -e "$STAGE"
@@ -75,7 +78,7 @@ jobs:
       - name: Install only official-route test dependencies
         run: python -m pip install -r requirements-test.txt
       - name: Native credential, terminal, scoped grant and actual MCP SDK tests
-        run: python -m unittest -v test_platform test_terminal test_scoped test_remote test_standalone test_maintenance test_status_watch test_package_editions test_miot_enrollment test_compatibility.CompatibilityTests.test_real_sdk_stdio_to_http_bridge
+        run: python -m unittest -v test_platform test_terminal test_scoped test_remote test_standalone test_maintenance test_status_watch test_package_editions test_miot_enrollment test_community_backend test_community_setup test_native_grant test_independent_v011 test_compatibility.CompatibilityTests.test_real_sdk_stdio_to_http_bridge
       - name: macOS install and staged upgrade
         if: runner.os == 'macOS'
         shell: bash
@@ -95,6 +98,9 @@ jobs:
           test -f "$DEST/CONTAINER.md"
           python "$DEST/miot_enrollment.py" --help
           test -f "$DEST/MIOT_NATIVE.md"
+          python "$DEST/community_setup.py" --help
+          python "$DEST/native_grant.py" --help
+          test -f "$DEST/COMMUNITY_CLOUD.md"
           sh install.sh --prefix "$DEST-next" --code-only --apply
           test ! -e "$DEST-next/config"
           python "$DEST-next/mhomebento.py" check --config "$DEST/config/config.json"
@@ -114,11 +120,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native check failed' }
           python -X utf8 "$dest\lite_backend.py" --help
           if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath "$dest\LITE_BACKEND.md")) { throw 'Missing Lite package' }
-          foreach ($helper in @('maintenance.py','status_watch.py','container_backend.py','miot_enrollment.py')) {
+          foreach ($helper in @('maintenance.py','status_watch.py','container_backend.py','miot_enrollment.py','community_setup.py','native_grant.py')) {
             python -X utf8 (Join-Path $dest $helper) --help
             if ($LASTEXITCODE -ne 0) { throw 'Missing packaged helper' }
           }
-          foreach ($doc in @('MAINTENANCE.md','STATUS_WATCH.md','CONTAINER.md','MIOT_NATIVE.md')) {
+          foreach ($doc in @('MAINTENANCE.md','STATUS_WATCH.md','CONTAINER.md','MIOT_NATIVE.md','COMMUNITY_CLOUD.md')) {
             if (!(Test-Path -LiteralPath (Join-Path $dest $doc))) { throw 'Missing packaged guide' }
           }
           $stage="$dest-next"
@@ -179,3 +185,21 @@ jobs:
           path: ${{ runner.temp }}/mhomebento-distributions/
           if-no-files-found: error
           retention-days: 14
+
+  community-provider:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install separate pinned provider and MCP client for uncredentialed tests
+        run: |
+          python -m pip install -r requirements-community.txt
+          python -m venv "$RUNNER_TEMP/mhome-community-provider"
+          "$RUNNER_TEMP/mhome-community-provider/bin/pip" install 'mijiaAPI[mcp]==5.0.0'
+      - name: Uncredentialed provider handshake and safe mock device checks
+        env:
+          MHOME_SMOKE_PROVIDER: ${{ runner.temp }}/mhome-community-provider/bin/mijiaAPI
+        run: python -m unittest -v test_community_backend test_community_setup test_independent_v011
