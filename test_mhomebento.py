@@ -11,9 +11,9 @@ class GatewayTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root=Path(self.temp.name)
+        self.root=Path(self.temp.name)/"private-config"
         h.init(self.root)
-        self.c=json.loads((self.root/"config.json").read_text())
+        self.c=json.loads((self.root/"config.json").read_text(encoding="utf-8"))
         self.c["allow_writes"]=True
         self.g=h.Gateway(self.c,self.root)
     def test_read_token_never_sees_control(self):
@@ -108,11 +108,12 @@ class GatewayTests(unittest.TestCase):
     def test_no_wildcards(self):
         self.c["allowed_hosts"]=["*"]
         with self.assertRaises(h.Rejected):h.Gateway(self.c,self.root)
+    @unittest.skipIf(os.name=='nt','POSIX mode bits; Windows ACL has separate test')
     def test_secret_permission(self):
         (self.root/"read.token").chmod(0o644)
         with self.assertRaises(h.Rejected):h.Gateway(self.c,self.root)
     def test_token_separation(self):
-        (self.root/"control.token").write_text((self.root/"read.token").read_text())
+        (self.root/"control.token").write_text((self.root/"read.token").read_text(encoding="utf-8"))
         with self.assertRaises(h.Rejected):h.Gateway(self.c,self.root)
     def test_unavailable_no_write(self):
         self.g.backend.states["living_room_light"]["state"]="unavailable"
@@ -163,9 +164,9 @@ class RealLibraryAdapterTests(unittest.TestCase):
     def test_real_miot_methods_mock_transport(self):
         from miio.miot_device import MiotDevice
         with tempfile.TemporaryDirectory() as t:
-            root=Path(t);h.init(root)
+            root=Path(t)/"private-config";h.init(root)
             h.write_new(root/"device.token","a"*32)
-            c=json.loads((root/"config.json").read_text())
+            c=json.loads((root/"config.json").read_text(encoding="utf-8"))
             c.update(backend="miot_lan",experimental_mi_home=True,allow_writes=True,devices=[{"id":"lamp","name":"测试灯","room":"测试","kind":"light","allowed_ops":["power"],"ip":"192.168.1.22","model":"xiaomi.light.example","power_property":[2,1],"device_token_file":"device.token"}])
             state={"power":False,"brightness":25}
             c["devices"][0]["allowed_ops"].append("brightness")
@@ -216,8 +217,8 @@ class FakeHA(BaseHTTPRequestHandler):
 class HTTPTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
-        root=Path(self.temp.name);h.init(root)
-        c=json.loads((root/"config.json").read_text());c["allow_writes"]=True
+        root=Path(self.temp.name)/"private-config";h.init(root)
+        c=json.loads((root/"config.json").read_text(encoding="utf-8"));c["allow_writes"]=True
         self.ha=HTTPServer(("127.0.0.1",0),FakeHA);FakeHA.calls=[];FakeHA.state="off";FakeHA.members=[{"entity_id":"light.lamp","name":"米家台灯","room":"书房","ha_device_id":"a"*32},{"entity_id":"lock.secret","name":"锁","room":"玄关"}]
         threading.Thread(target=self.ha.serve_forever,daemon=True).start()
         self.addCleanup(self.ha.server_close);self.addCleanup(self.ha.shutdown)
@@ -338,7 +339,7 @@ class HTTPTests(unittest.TestCase):
                 async with ClientSession(r,w) as session:
                     initialized=await session.initialize()
                     self.assertEqual(initialized.serverInfo.name,"MHomeBento")
-                    self.assertEqual(len((await session.list_tools()).tools),16)
+                    self.assertEqual(len((await session.list_tools()).tools),18)
                     out=await session.call_tool("get_device_state",{"device_id":"lamp"})
                     self.assertNotIn("private_data",out.content[0].text)
                     out=await session.call_tool("set_device",{"device_id":"lamp","operation":"power","value":True})

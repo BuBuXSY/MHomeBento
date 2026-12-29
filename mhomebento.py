@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MHomeBento 0.7.0: small, authenticated, allowlisted home MCP gateway."""
+"""MHomeBento 0.8.0: small, authenticated, allowlisted home MCP gateway."""
 import argparse
 import hmac
 import ipaddress
@@ -9,16 +9,16 @@ import math
 import os
 import re
 import secrets
-import stat
 import sys
 import time
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib import request, parse, error
+from private_files import PrivateFileError, verify_private, private_directory, write_private_new
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 MAX_BODY = 65536
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 DOMAINS = {"light", "fan", "climate", "sensor", "binary_sensor", "vacuum", "cover", "humidifier", "media_player"}
@@ -36,18 +36,16 @@ class Rejected(Exception):
     pass
 
 def secret_file(path):
-    p = Path(path)
-    st = p.lstat()
-    if not stat.S_ISREG(st.st_mode) or st.st_mode & 0o077 or st.st_uid != os.getuid():
-        raise Rejected("Secret file must be owned by service user, regular, and mode 0600 (or stricter)")
-    value = p.read_text().strip()
-    if not value or any(c.isspace() for c in value):
-        raise Rejected("Invalid secret file")
+    p=Path(path)
+    try:verify_private(p)
+    except PrivateFileError as e:raise Rejected(str(e)) from None
+    value=p.read_text(encoding="utf-8").strip()
+    if not value or any(c.isspace() for c in value):raise Rejected("Invalid secret file")
     return value
 
-def write_new(p, value):
-    with os.fdopen(os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
-        f.write(value + "\n")
+def write_new(p,value):
+    try:write_private_new(p,value)
+    except PrivateFileError as e:raise Rejected(str(e)) from None
 
 def integer(x, lo, hi):
     return type(x) is int and lo <= x <= hi
@@ -122,6 +120,12 @@ TOOLS = [
     {"name":"set_device", "description":"Change one owner-approved ordinary light, fan, cooling setting, or robot vacuum command only after explicit user intent. Never retry an uncertain write. No raw service calls.",
      "inputSchema":schema({"device_id":DEVICE_PARAM, "operation":{"type":"string","enum":["power","brightness","color_temperature","percentage","cool_temperature","vacuum_start","vacuum_pause","vacuum_dock"]},
                          "value":{"oneOf":[{"type":"boolean"},{"type":"integer"}]}}, ["device_id","operation","value"]),
+     "annotations":{"readOnlyHint":False,"destructiveHint":False,"idempotentHint":False,"openWorldHint":True}},
+    {"name":"preview_batch","description":"Dry-run 1–5 exact authorized ordinary light/fan actions, one per device. Returns a short-lived, role-bound single-use preview only; no physical action.",
+     "inputSchema":schema({"actions":{"type":"array","minItems":1,"maxItems":5,"items":schema({"device_id":DEVICE_PARAM,"operation":{"type":"string","enum":["power","brightness","color_temperature","percentage"]},"value":{"oneOf":[{"type":"boolean"},{"type":"integer"}]}},["device_id","operation","value"])}},["actions"]),
+     "annotations":{"readOnlyHint":False,"destructiveHint":False,"idempotentHint":False}},
+    {"name":"run_batch","description":"Run exactly one previously previewed, role-bound batch only after explicit owner intent. No auto-retry or rollback; stops at uncertainty.",
+     "inputSchema":schema({"preview_id":{"type":"string"}},["preview_id"]),
      "annotations":{"readOnlyHint":False,"destructiveHint":False,"idempotentHint":False,"openWorldHint":True}},
     {"name":"run_scene", "description":"Run one owner-enrolled lighting/fan scene only with explicit user intent and fresh control preview ID. Stops at first uncertainty; no retry or automatic rollback.",
      "inputSchema":schema({"scene_id":{"type":"string"},"preview_id":{"type":"string"}}, ["scene_id","preview_id"]),
@@ -348,12 +352,34 @@ class MiotLan:
         except Rejected: raise
         except Exception: raise Rejected("MIoT write uncertain; check device directly, do not retry")
 
+def validate_client_spec(spec,devices,write_enabled):
+    if not isinstance(spec,dict) or set(spec)!={"id","token_file","expires_at","devices"}:
+        raise Rejected("Client credential must define id, token_file, expires_at and device scopes")
+    ident=spec["id"]
+    if not isinstance(ident,str) or not ID_RE.fullmatch(ident):raise Rejected("Invalid client ID")
+    filename=spec["token_file"]
+    if filename!="client-"+ident+".token":raise Rejected("Client token must be a dedicated local client-<id>.token file")
+    try:
+        expires=datetime.fromisoformat(spec["expires_at"].replace("Z","+00:00"))
+        if expires.tzinfo is None or expires.utcoffset()!=timedelta(0):raise ValueError()
+        expiration=expires.timestamp()
+    except (AttributeError,TypeError,ValueError,OverflowError,OSError):raise Rejected("Client expiry must be UTC ISO-8601")
+    scope=spec["devices"]
+    if not isinstance(scope,dict) or not 1<=len(scope)<=500:raise Rejected("Client needs an explicit device allowlist")
+    for did,ops in scope.items():
+        if did not in devices or not isinstance(ops,list) or any(not isinstance(op,str) for op in ops) or len(set(ops))!=len(ops):
+            raise Rejected("Invalid client device scope")
+        if set(ops)-set(devices[did].get("allowed_ops",[])):
+            raise Rejected("Client cannot expand owner permissions")
+    return expiration
+
 class Gateway:
     def __init__(self,c,base):
         self.cfg=c
         self.kind=c.get("backend","demo")
         if self.kind in {"miot_lan","mijia_cloud"} and c.get("experimental_mi_home") is not True:
             raise Rejected("Legacy experimental Mi Home adapter requires explicit experimental_mi_home=true; official Xiaomi Home (ha) is preferred")
+        if os.name=="nt" and self.kind=="mijia_cloud":raise Rejected("Legacy community cloud adapter is POSIX-only; use official Xiaomi Home on Windows")
         self.write_enabled=c.get("allow_writes") is True
         if self.kind=="mijia_cloud" and self.write_enabled:raise Rejected("Cloud backend is experimental and read-only")
         self.dashboard_enabled=c.get("dashboard_enabled") is True
@@ -401,6 +427,20 @@ class Gateway:
         history_limit=c.get("history_limit",256)
         if not integer(history_limit,16,1024):raise Rejected("history_limit must be 16–1024")
         self.history=deque(maxlen=history_limit)
+        self.clients={}
+        raw_clients=c.get("clients",[])
+        if not isinstance(raw_clients,list) or len(raw_clients)>32:raise Rejected("At most 32 independent client credentials")
+        if raw_clients and self.kind not in {"demo","ha"}:raise Rejected("Scoped clients supported only on official Xiaomi Home or demo")
+        tokens={self.read_token}
+        if self.control_token:tokens.add(self.control_token)
+        for spec in raw_clients:
+            expires=validate_client_spec(spec,self.devices,self.write_enabled)
+            role="client:"+spec["id"]
+            if role in self.clients:raise Rejected("Duplicate client ID")
+            token=secret_file(base/spec["token_file"])
+            if len(token)<32 or token in tokens:raise Rejected("Client tokens must be distinct and random")
+            tokens.add(token)
+            self.clients[role]={"token":token,"expires":expires,"devices":{k:tuple(v) for k,v in spec["devices"].items()}}
         self.last_write={}
         self.scenes={}
         self.previews={}
@@ -423,7 +463,30 @@ class Gateway:
         candidate=auth[7:]
         if self.control_token and hmac.compare_digest(candidate.encode(),self.control_token.encode()): return "control"
         if hmac.compare_digest(candidate.encode(),self.read_token.encode()): return "read"
+        for role,client in self.clients.items():
+            if hmac.compare_digest(candidate.encode(),client["token"].encode()) and self.active_role(role):return role
         return None
+    def active_role(self,role):
+        return role in ("read","control") or (isinstance(role,str) and role in self.clients and time.time()<self.clients[role]["expires"])
+    def visible(self,role,d):
+        if not self.active_role(role):return False
+        return role in ("read","control") or d["id"] in self.clients[role]["devices"]
+    def visible_devices(self,role):
+        return [d for d in self.devices.values() if self.visible(role,d)]
+    def allowed_for(self,role,d):
+        if not self.write_enabled or not self.visible(role,d):return []
+        if role=="control":return list(d.get("allowed_ops",[]))
+        if role=="read":return []
+        return sorted(set(self.clients[role]["devices"].get(d["id"],())) & set(d.get("allowed_ops",[])))
+    def can_write(self,role):
+        return self.write_enabled and self.active_role(role) and (role=="control" or any(self.allowed_for(role,d) for d in self.visible_devices(role)))
+    def scene_visible(self,role,scene):
+        return all(self.visible(role,self.devices[a["device_id"]]) for a in scene["actions"])
+    def check_grant(self,role,d,op):
+        if not self.visible(role,d) or op not in self.allowed_for(role,d):raise Rejected("Operation not permitted by this credential")
+    def scoped_caps(self,d,state,role):
+        return {k:v for k,v in self.supported(d,state).items() if k in self.allowed_for(role,d)}
+
     def record(self,d,event,status,**fields):
         if not self.history_enabled or d.get("record_history") is not True:return
         if self.kind not in {"demo","ha"} or (self.kind=="ha" and not d.get("ha_device_id")):return
@@ -440,7 +503,7 @@ class Gateway:
                 except (ValueError,TypeError,OverflowError):pass
         if event=="control":
             op=fields.get("operation");v=fields.get("value")
-            if op in OPS[d["kind"]] and type(v) in (bool,int):row.update(operation=op,value=v)
+            if op in OPS[d["kind"]] and type(v) in (bool,int):row.update(operation=op,value=v,client=fields.get("client","owner"))
         self.history.append(row)
     def observe(self,d,data):
         status=next(k for k,v in page_status([data]).items() if v)
@@ -458,7 +521,7 @@ class Gateway:
         except Rejected:
             self.record(d,"observation","unavailable");raise
         return self.observe(d,data)
-    def connection_status(self):
+    def connection_status(self,role):
         out={"backend":self.kind,"mcp_authenticated":True,"xiaomi_account_status":"not_verified",
              "note":"Directory access is not proof of current Xiaomi OAuth token or device connectivity."}
         if self.kind=="demo":out["directory_status"]="simulation"
@@ -466,12 +529,12 @@ class Gateway:
             try:
                 self.backend.discover()
                 matched=0;bound=0
-                for d in self.devices.values():
+                for d in self.visible_devices(role):
                     try:
                         self.backend.require_xiaomi(d);matched+=1
                         if d.get("ha_device_id"):bound+=1
                     except Rejected:pass
-                out.update(directory_status="accessible",enrolled_verified=matched,enrolled_bound=bound,enrolled_total=len(self.devices))
+                out.update(directory_status="accessible",enrolled_verified=matched,enrolled_bound=bound,enrolled_total=len(self.visible_devices(role)))
             except Rejected:out["directory_status"]="unavailable"
         else:out["directory_status"]="experimental_not_checked"
         return out
@@ -483,38 +546,45 @@ class Gateway:
         elif self.kind=="demo":metadata={"manufacturer":"Demo","model":"simulated_"+d["kind"]}
         report.update(metadata=metadata,metadata_source="HA registry" if self.kind=="ha" else "simulation" if self.kind=="demo" else "not_verified")
         return report
-    def device_history(self,d,limit):
+    def device_history(self,d,limit,role="read"):
         if not integer(limit,1,50):raise Rejected("History limit must be 1–50")
         enabled=self.history_enabled and d.get("record_history") is True and self.kind in {"demo","ha"}
         if self.kind=="ha":
             if not d.get("ha_device_id"):enabled=False
             elif enabled:self.backend.require_xiaomi(d,fresh=True,for_write=True)
         rows=[dict(x) for x in self.history if x["device_id"]==d["id"]] if enabled else []
+        if role.startswith("client:"):
+            # Do not reveal names of other credentials through an enrolled device.
+            own=role.split(":",1)[1]
+            for row in rows:
+                if row.get("client") not in (None,own):row["client"]="other_authorized_client"
         return {"enabled":enabled,"events":rows[-limit:][::-1],"retained":len(rows),
                 "note":"Opt-in bounded in-memory gateway observations and control attempts only; no background polling, cloud history or persistent storage. Reset on restart."}
     def entry(self,d,role):
         return {"id":d["id"],"name":d["name"],"room":d["room"],"kind":d["kind"],
-                "allowed_ops":d.get("allowed_ops",[]) if role=="control" and self.write_enabled else [],
+                "allowed_ops":self.allowed_for(role,d),
                 "backend":self.kind}
     def tools(self,role):
-        return TOOLS if role=="control" and self.write_enabled else [t for t in TOOLS if t["name"] not in {"set_device","run_scene"}]
+        return TOOLS if self.can_write(role) else [t for t in TOOLS if t["name"] not in {"set_device","run_scene","preview_batch","run_batch"}]
     def tool(self,name,args,role):
+        if not self.active_role(role):raise Rejected("Credential expired or invalid")
         if not isinstance(args,dict): raise Rejected("Arguments must be an object")
         if name=="get_gateway_info":
             if args: raise Rejected("Unexpected arguments")
             return {"version":VERSION,"backend":self.kind,"simulated":self.kind=="demo",
-                    "mode":"control" if role=="control" and self.write_enabled else "read_only",
+                    "mode":"control" if self.can_write(role) else "read_only",
+                    "client_id":role.split(":",1)[1] if role.startswith("client:") else "owner",
                     "scope":"xiaomi_home_only" if self.kind=="ha" else "simulation" if self.kind=="demo" else "experimental_mi_home",
-                    "devices":len(self.devices),"rooms":len({d["room"] for d in self.devices.values()}),
-                    "scenes":len(self.scenes),"note":"Configuration only; does not establish backend connectivity."}
+                    "devices":len(self.visible_devices(role)),"rooms":len({d["room"] for d in self.visible_devices(role)}),
+                    "scenes":sum(self.scene_visible(role,s) for s in self.scenes.values()),"note":"Configuration only; does not establish backend connectivity."}
         if name=="get_connection_status":
             if args:raise Rejected("Unexpected arguments")
-            return self.connection_status()
+            return self.connection_status(role)
         if name=="get_room_overview":
             if set(args)-{"room","offset","limit"} or not isinstance(args.get("room"),str) or len(args["room"])>120:
                 raise Rejected("Exact enrolled room required")
             room=args["room"]
-            ds=[d for d in self.devices.values() if d["room"]==room]
+            ds=[d for d in self.visible_devices(role) if d["room"]==room]
             if not ds:raise Rejected("Unknown enrolled room")
             page=self.tool("get_home_snapshot",args,role)
             counts={}
@@ -523,22 +593,22 @@ class Gateway:
         if name=="get_device_history":
             if set(args)-{"device_id","limit"} or not isinstance(args.get("device_id"),str):raise Rejected("Exact enrolled device required")
             d=self.devices.get(args["device_id"])
-            if d is None:raise Rejected("Unknown device ID")
-            return self.device_history(d,args.get("limit",20))
+            if d is None or not self.visible(role,d):raise Rejected("Unknown device ID")
+            return self.device_history(d,args.get("limit",20),role)
         if name=="list_devices":
             if args: raise Rejected("Unexpected arguments")
-            return {"devices":[self.entry(d,role) for d in self.devices.values()]}
+            return {"devices":[self.entry(d,role) for d in self.visible_devices(role)]}
         if name=="list_rooms":
             if args: raise Rejected("Unexpected arguments")
             counts={}
-            for d in self.devices.values(): counts[d["room"]]=counts.get(d["room"],0)+1
+            for d in self.visible_devices(role): counts[d["room"]]=counts.get(d["room"],0)+1
             return {"rooms":[{"room":k,"devices":v} for k,v in sorted(counts.items())]}
         if name=="get_home_snapshot":
             if set(args)-{"room","kind","offset","limit"}: raise Rejected("Unexpected arguments")
             room=args.get("room");kind=args.get("kind");offset=args.get("offset",0);limit=args.get("limit",5)
             if (room is not None and (not isinstance(room,str) or len(room)>120)) or (kind is not None and (not isinstance(kind,str) or kind not in DOMAINS)) or not integer(offset,0,10000) or not integer(limit,1,10):
                 raise Rejected("Invalid snapshot pagination")
-            ds=[d for d in self.devices.values() if (room is None or d["room"]==room) and (kind is None or d["kind"]==kind)]
+            ds=[d for d in self.visible_devices(role) if (room is None or d["room"]==room) and (kind is None or d["kind"]==kind)]
             # Cloud/MIoT operations may take seconds per device; limit read fan-out.
             effective_limit=min(limit,{"demo":10,"ha":3,"miot_lan":1,"mijia_cloud":2}[self.kind])
             page=ds[offset:offset+effective_limit]
@@ -559,17 +629,18 @@ class Gateway:
         if name=="find_devices":
             if set(args)-{"room","name","kind"} or any(not isinstance(v,str) or len(v)>120 for v in args.values()):
                 raise Rejected("Invalid filter")
-            matches=[self.entry(d,role) for d in self.devices.values() if
+            matches=[self.entry(d,role) for d in self.visible_devices(role) if
                      ("room" not in args or d["room"].casefold()==args["room"].casefold()) and
                      ("name" not in args or args["name"].casefold() in d["name"].casefold()) and
                      ("kind" not in args or d["kind"]==args["kind"])]
             return {"devices":matches,"ambiguous":len(matches)>1,"note":"If multiple matches, ask user to identify the exact device ID."}
         if name in {"list_scenes","preview_scene","run_scene"}:return self.scene_tool(name,args,role)
+        if name in {"preview_batch","run_batch"}:return self.batch_tool(name,args,role)
         if name not in {"get_device_state","get_device_capabilities","get_device_compatibility","get_device_profile","set_device"}: raise Rejected("Unknown tool")
         required={"device_id"} if name!="set_device" else {"device_id","operation","value"}
         if set(args)!=required or not isinstance(args["device_id"],str): raise Rejected("Unexpected or missing arguments")
         d=self.devices.get(args["device_id"])
-        if d is None: raise Rejected("Unknown device ID; use list_devices")
+        if d is None or not self.visible(role,d): raise Rejected("Unknown device ID; use list_devices")
         if name=="get_device_compatibility":
             return self.compatibility(d,role)
         if name=="get_device_profile":return self.device_profile(d,role)
@@ -578,10 +649,10 @@ class Gateway:
             state=self.read_device(d)
             return {"device":self.entry(d,role),"reported_state":state,"owner_enrolled_operations":self.entry(d,role)["allowed_ops"],
                     "detected_device_capabilities":self.supported(d,state,only_enrolled=False),
-                    "currently_verified_operations":self.supported(d,state) if role=="control" and self.write_enabled else {},
+                    "currently_verified_operations":self.scoped_caps(d,state,role),
                     "note":"Not all enrolled operations are currently supported; execution revalidates actual state, ranges and access."}
-        if role!="control" or not self.write_enabled: raise Rejected("Read-only token/mode")
-        return self.execute(d,args["operation"],args["value"])
+        self.check_grant(role,d,args["operation"])
+        return self.execute(d,args["operation"],args["value"],role)
 
     def compatibility(self,d,role):
         restrictions={"demo":"Simulation only; no physical device.",
@@ -597,9 +668,9 @@ class Gateway:
         permitted=self.entry(d,role)["allowed_ops"]
         return {"device":self.entry(d,role),"read_status":status,
                 "backend_limit":restrictions[self.kind],
-                "detected_operations":caps,"currently_verified_operations":self.supported(d,observed) if status=="reported" and permitted else {},
+                "detected_operations":caps,"currently_verified_operations":self.scoped_caps(d,observed,role) if status=="reported" and permitted else {},
                 "configured_but_not_detected":sorted(set(permitted)-set(caps)),
-                "write_access":bool(role=="control" and self.write_enabled and permitted),
+                "write_access":bool(permitted),
                 "physical_verification":False,
                 "note":"Capability/state evidence only, not an action or guarantee. Never treat an unavailable or unknown device as off."}
 
@@ -651,7 +722,8 @@ class Gateway:
         if only_enrolled and self.kind=="ha" and not d.get("ha_device_id"):return {}
         return {op:spec for op,spec in out.items() if not only_enrolled or op in d.get("allowed_ops",[])}
 
-    def preflight(self,d,op,v):
+    def preflight(self,d,op,v,role="control"):
+        self.check_grant(role,d,op)
         self.check_value(d,op,v)
         if time.monotonic()-self.last_write.get(d["id"],-60)<3:raise Rejected("Device cooldown; do not retry immediately")
         before=self.backend.read(d)
@@ -661,18 +733,19 @@ class Gateway:
             raise Rejected("Outside verified device range or step")
         return before
 
-    def execute(self,d,op,v):
-        self.preflight(d,op,v)
-        self.record(d,"control","requested",operation=op,value=v)
+    def execute(self,d,op,v,role="control"):
+        self.preflight(d,op,v,role)
+        self.check_grant(role,d,op)
+        self.record(d,"control","requested",operation=op,value=v,client=role.split(":",1)[1] if role.startswith("client:") else "owner")
         self.last_write[d["id"]]=time.monotonic()
         logging.info("control_requested device=%s operation=%s",d["id"],op)
         try:self.backend.set(d,op,v)
         except Exception:
-            self.record(d,"control","uncertain",operation=op,value=v)
+            self.record(d,"control","uncertain",operation=op,value=v,client=role.split(":",1)[1] if role.startswith("client:") else "owner")
             logging.warning("control_uncertain device=%s operation=%s",d["id"],op);raise
         try:after=self.read_device(d)
         except Exception:
-            self.record(d,"control","accepted_unverified",operation=op,value=v)
+            self.record(d,"control","accepted_unverified",operation=op,value=v,client=role.split(":",1)[1] if role.startswith("client:") else "owner")
             return {"device_id":d["id"],"status":"accepted_unverified","message":"Read-back failed; cannot confirm physical result. Do not retry automatically."}
         a=after.get("attributes",{});state=after.get("state")
         if op=="power":matched=state==("on" if v else "off")
@@ -683,54 +756,79 @@ class Gateway:
         elif op=="vacuum_pause":matched=state=="paused"
         elif op=="vacuum_dock":matched=state in {"returning","docked"}
         else:matched=state=="cool" and a.get("temperature")==v
-        self.record(d,"control","state_matches" if matched else "accepted_unverified",operation=op,value=v)
+        self.record(d,"control","state_matches" if matched else "accepted_unverified",operation=op,value=v,client=role.split(":",1)[1] if role.startswith("client:") else "owner")
         logging.info("control_result device=%s verified=%s",d["id"],matched)
         return {"device_id":d["id"],"status":"state_matches" if matched else "accepted_unverified","reported_state":after,
                 "note":"Reported integration state, not independent physical verification. Do not auto-retry."}
 
-    def scene_tool(self,name,args,role):
-        if name=="list_scenes":
-            if args:raise Rejected("Unexpected arguments")
-            return {"scenes":[{"id":x["id"],"name":x["name"],"action_count":len(x["actions"])} for x in self.scenes.values()]}
-        required={"scene_id"} if name=="preview_scene" else {"scene_id","preview_id"}
-        if set(args)!=required or not isinstance(args["scene_id"],str):raise Rejected("Invalid scene arguments")
-        scene=self.scenes.get(args["scene_id"])
-        if not scene:raise Rejected("Unknown scene")
-        if name=="preview_scene":
-            if role!="control" or not self.write_enabled:
-                return {"scene_id":scene["id"],"actions":scene["actions"],"executable":False,"note":"Read-only preview; no execution token"}
-            # Prune and cap previews, preventing unbounded growth.
-            now=time.monotonic()
-            self.previews={k:v for k,v in self.previews.items() if v[1]>now}
-            if len(self.previews)>=16:raise Rejected("Too many active previews; wait for expiry")
-            report=[]
-            for a in scene["actions"]:
-                before=self.preflight(self.devices[a["device_id"]],a["operation"],a["value"])
-                report.append(dict(a,before=before))
-            token=secrets.token_urlsafe(24)
-            self.previews[token]=(scene["id"],now+60)
-            return {"scene_id":scene["id"],"actions":report,"preview_id":token,"expires_seconds":60,
-                    "note":"Preview is not owner approval; execute only with explicit owner intent. No action has occurred."}
-        if role!="control" or not self.write_enabled:raise Rejected("Read-only token/mode")
-        if not isinstance(args["preview_id"],str):raise Rejected("Invalid preview ID")
-        entry=self.previews.pop(args["preview_id"],None)
-        if not entry or entry[0]!=scene["id"] or entry[1]<time.monotonic():raise Rejected("Missing, expired, mismatched or used preview")
-        # All-device preflight before any physical action, then revalidate each operation.
-        for a in scene["actions"]:self.preflight(self.devices[a["device_id"]],a["operation"],a["value"])
+    def validate_actions(self,actions,role):
+        if not self.can_write(role):raise Rejected("Read-only token/mode")
+        if not isinstance(actions,list) or not 1<=len(actions)<=5:raise Rejected("Group requires 1–5 exact device actions")
+        seen=set()
+        for a in actions:
+            if not isinstance(a,dict) or set(a)!={"device_id","operation","value"} or not isinstance(a.get("device_id"),str):
+                raise Rejected("Invalid action structure")
+            d=self.devices.get(a["device_id"])
+            if not d or not self.visible(role,d) or d["kind"] not in {"light","fan"} or d["id"] in seen:
+                raise Rejected("Group requires distinct authorized ordinary lights/fans")
+            self.check_grant(role,d,a["operation"])
+            self.check_value(d,a["operation"],a["value"]);seen.add(d["id"])
+    def group_preview(self,kind,group_id,actions,role):
+        self.validate_actions(actions,role)
+        self.previews={k:v for k,v in self.previews.items() if v[1]>time.monotonic()}
+        if len(self.previews)>=16:raise Rejected("Too many active previews; wait for expiry")
+        report=[]
+        for a in actions:
+            before=self.preflight(self.devices[a["device_id"]],a["operation"],a["value"],role)
+            report.append(dict(a,before=before))
+        if not self.active_role(role):raise Rejected("Credential expired")
+        ticket=secrets.token_urlsafe(24)
+        self.previews[ticket]=(group_id,time.monotonic()+60,role,kind,[dict(a) for a in actions])
+        return {"actions":report,"preview_id":ticket,"expires_seconds":60,
+                "note":"Preview is not owner approval; execute only with explicit owner intent. No action has occurred."}
+    def group_execute(self,kind,group_id,preview_id,role):
+        if not self.can_write(role) or not isinstance(preview_id,str):raise Rejected("Control credential and exact preview ID required")
+        entry=self.previews.get(preview_id)
+        if not entry or len(entry)!=5 or entry[0]!=group_id or entry[1]<=time.monotonic() or entry[2]!=role or entry[3]!=kind:
+            raise Rejected("Missing, expired, mismatched, wrong-client or used preview")
+        self.previews.pop(preview_id)
+        actions=entry[4]
+        self.validate_actions(actions,role)
+        for a in actions:self.preflight(self.devices[a["device_id"]],a["operation"],a["value"],role)
         results=[]
-        for a in scene["actions"]:
-            try:r=self.execute(self.devices[a["device_id"]],a["operation"],a["value"])
+        for a in actions:
+            try:r=self.execute(self.devices[a["device_id"]],a["operation"],a["value"],role)
             except Exception:
-                logging.warning("Scene stopped at device=%s; state uncertain",a["device_id"])
+                logging.warning("Group stopped at device=%s; state uncertain",a["device_id"])
                 r={"device_id":a["device_id"],"status":"failed_or_uncertain"}
             results.append(r)
             if r["status"]!="state_matches":break
-        completed=len(results)==len(scene["actions"]) and all(x["status"]=="state_matches" for x in results)
-        return {"scene_id":scene["id"],"status":"all_reported_states_match" if completed else "partial_or_uncertain",
-                "results":results,"not_attempted":len(scene["actions"])-len(results),"note":"Not atomic. No automatic rollback or retry; check devices."}
+        completed=len(results)==len(actions) and all(x["status"]=="state_matches" for x in results)
+        return {"status":"all_reported_states_match" if completed else "partial_or_uncertain",
+                "results":results,"not_attempted":len(actions)-len(results),"note":"Not atomic; no retry or automatic rollback."}
+    def scene_tool(self,name,args,role):
+        if name=="list_scenes":
+            if args:raise Rejected("Unexpected arguments")
+            return {"scenes":[{"id":x["id"],"name":x["name"],"action_count":len(x["actions"])} for x in self.scenes.values() if self.scene_visible(role,x)]}
+        required={"scene_id"} if name=="preview_scene" else {"scene_id","preview_id"}
+        if set(args)!=required or not isinstance(args["scene_id"],str):raise Rejected("Invalid scene arguments")
+        scene=self.scenes.get(args["scene_id"])
+        if not scene or not self.scene_visible(role,scene):raise Rejected("Unknown scene")
+        if name=="preview_scene":
+            if not self.can_write(role):
+                return {"scene_id":scene["id"],"actions":scene["actions"],"executable":False,"note":"Read-only preview; no execution token"}
+            return {"scene_id":scene["id"],**self.group_preview("scene",scene["id"],scene["actions"],role)}
+        return {"scene_id":scene["id"],**self.group_execute("scene",scene["id"],args["preview_id"],role)}
+    def batch_tool(self,name,args,role):
+        if name=="preview_batch":
+            if set(args)!={"actions"}:raise Rejected("Exact action list required")
+            return self.group_preview("batch","batch",args["actions"],role)
+        if set(args)!={"preview_id"}:raise Rejected("Exact preview ID required")
+        return self.group_execute("batch","batch",args["preview_id"],role)
     def rpc(self,r,role):
         def fail(code,msg): return {"jsonrpc":"2.0","id":r.get("id") if isinstance(r,dict) else None,"error":{"code":code,"message":msg}}
         if not isinstance(r,dict) or r.get("jsonrpc")!="2.0" or not isinstance(r.get("method"),str): return fail(-32600,"Invalid Request")
+        if not self.active_role(role):return fail(-32001,"Credential expired or invalid")
         method=r["method"]; args=r.get("params",{})
         if "id" not in r: return None
         if not isinstance(args,dict): return fail(-32602,"Invalid params")
@@ -819,7 +917,8 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(202 if result is None else 200,result)
 
 def init(p):
-    p.mkdir(mode=0o700,parents=True,exist_ok=True)
+    try:private_directory(p)
+    except PrivateFileError as e:raise Rejected(str(e)) from None
     for name in ["config.json","read.token","control.token"]:
         if (p/name).exists(): raise Rejected("Refusing to overwrite existing configuration")
     for name in ["read.token","control.token"]: write_new(p/name,secrets.token_urlsafe(40))
@@ -923,6 +1022,35 @@ def probe_devices(g,room=None,kind=None,offset=0,limit=5):
             "matching_total":page["total"],"next_offset":page["next_offset"],"page_status":page["page_status"],
             "note":"Read-only reported state; capability detection does not grant permissions."}
 
+def client_preview(config,client_id,device_ids,allowed,expires_hours,revoke=False):
+    """Generate a local config proposal; does not edit running service."""
+    import copy
+    if not isinstance(client_id,str) or not ID_RE.fullmatch(client_id):raise Rejected("Invalid client ID")
+    proposed=copy.deepcopy(config);clients=proposed.setdefault("clients",[])
+    if not isinstance(clients,list):raise Rejected("Invalid clients configuration")
+    matches=[x for x in clients if x.get("id")==client_id]
+    if revoke:
+        if device_ids or allowed or expires_hours is not None or len(matches)!=1:raise Rejected("Revoke requires existing client ID alone")
+        proposed["clients"]=[x for x in clients if x.get("id")!=client_id]
+        return proposed,None
+    if matches:raise Rejected("Client already exists; revoke or choose new ID")
+    if len(clients)>=32 or not integer(expires_hours,1,720):raise Rejected("Expiry hours 1–720 and max 32 clients")
+    devices={d["id"]:d for d in config.get("devices",[])}
+    if not device_ids or len(set(device_ids))!=len(device_ids):raise Rejected("Explicit unique readable device IDs required")
+    scopes={d:[] for d in device_ids}
+    if allowed and config.get("allow_writes") is not True:raise Rejected("Enable owner writes explicitly before making a new control grant")
+    for value in allowed:
+        if value.count(":")!=1:raise Rejected("Allow syntax: device_id:operation")
+        did,op=value.split(":")
+        if did not in scopes or op in scopes[did]:raise Rejected("Operation requires explicitly scoped device")
+        scopes[did].append(op)
+    spec={"id":client_id,"token_file":"client-"+client_id+".token",
+          "expires_at":(datetime.now(timezone.utc)+timedelta(hours=expires_hours)).isoformat(timespec="seconds"),
+          "devices":scopes}
+    validate_client_spec(spec,devices,config.get("allow_writes") is True)
+    clients.append(spec)
+    return proposed,spec["token_file"]
+
 def main():
     p=argparse.ArgumentParser(description="🏠 MHomeBento: a small home MCP gateway")
     sub=p.add_subparsers(dest="command",required=True)
@@ -937,22 +1065,36 @@ def main():
     e.add_argument("--name");e.add_argument("--room");e.add_argument("--revoke",action="append",default=[]);e.add_argument("--remove",action="store_true")
     q=sub.add_parser("probe",help="Bounded local read-only device diagnosis")
     q.add_argument("--config",type=Path,required=True);q.add_argument("--room");q.add_argument("--kind",choices=sorted(DOMAINS));q.add_argument("--offset",type=int,default=0);q.add_argument("--limit",type=int,default=5)
+    cl=sub.add_parser("client-preview",help="Local independent credential creation/revocation preview; no live service change")
+    cl.add_argument("--config",type=Path,required=True);cl.add_argument("--client",required=True);cl.add_argument("--output",type=Path,required=True)
+    cl.add_argument("--device",action="append",default=[]);cl.add_argument("--allow",action="append",default=[])
+    cl.add_argument("--expires-hours",type=int);cl.add_argument("--revoke",action="store_true")
     sub.add_parser("version",help="Show installed version")
     args=p.parse_args()
     if args.command=="version":print(VERSION);return
     try:
         if args.command=="init": init(args.dir); return
         logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
-        path=args.config.resolve(); config=json.loads(path.read_text())
+        path=args.config.resolve(); config=json.loads(path.read_text(encoding="utf-8"))
         if args.command=="import-preview":
             if args.directory.stat().st_size>1024*1024:raise Rejected("Discovery file too large")
             if args.output.resolve().parent!=path.parent or args.output.exists():raise Rejected("Preview must be a new file next to config")
-            proposed,added=enrollment_preview(config,json.loads(args.directory.read_text()),None if args.all else args.entity)
+            proposed,added=enrollment_preview(config,json.loads(args.directory.read_text(encoding="utf-8")),None if args.all else args.entity)
             Gateway(proposed,path.parent) # validate locally; no device actions
             write_new(args.output,json.dumps(proposed,ensure_ascii=False,indent=2))
             print(json.dumps({"added":len(added),"preview_only":True,"existing_config_unchanged":True,"new_devices_read_only":True}))
             return
         g=Gateway(config,path.parent)
+        if args.command=="client-preview":
+            if g.kind not in {"demo","ha"}:raise Rejected("Scoped client management supports official Xiaomi Home or demo")
+            if args.output.resolve().parent!=path.parent or args.output.exists() or args.output.is_symlink():
+                raise Rejected("Preview must be a new file next to config")
+            proposed,token_name=client_preview(config,args.client,args.device,args.allow,args.expires_hours,args.revoke)
+            if token_name:write_new(path.parent/token_name,secrets.token_urlsafe(40))
+            Gateway(proposed,path.parent)
+            new_preview_file(path,args.output,proposed)
+            print(json.dumps({"preview_only":True,"existing_config_unchanged":True,"new_token_file":token_name,"revocation_requires_apply_restart":args.revoke}))
+            return
         if args.command=="device-preview":
             proposed=device_preview(config,args.device,args.name,args.room,args.revoke,args.remove)
             Gateway(proposed,path.parent)

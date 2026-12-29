@@ -14,10 +14,10 @@ class ManagementTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root=Path(self.temp.name)
+        self.root=Path(self.temp.name)/"private-config"
         h.init(self.root)
         self.path=self.root/"config.json"
-        self.c=json.loads(self.path.read_text())
+        self.c=json.loads(self.path.read_text(encoding="utf-8"))
         self.d="living_room_light"
         self.g=h.Gateway(self.c,self.root)
     def cli(self,*args):
@@ -26,7 +26,7 @@ class ManagementTests(unittest.TestCase):
         self.g.backend.read=MagicMock(side_effect=AssertionError("no read permitted"))
         out=self.g.tool("get_gateway_info",{},"read")
         self.assertEqual(out["devices"],2)
-        self.assertEqual(out["version"],"0.7.0")
+        self.assertEqual(out["version"],"0.8.0")
         self.assertEqual(out["mode"],"read_only")
         self.assertNotIn("token",json.dumps(out))
         with self.assertRaises(h.Rejected):self.g.tool("get_gateway_info",{"raw":True},"read")
@@ -73,12 +73,15 @@ class ManagementTests(unittest.TestCase):
         r=self.cli(*args)
         self.assertEqual(r.returncode,0,r.stderr)
         self.assertTrue(json.loads(r.stdout)["preview_only"])
-        self.assertEqual(out.stat().st_mode&0o777,0o600)
+        if os.name=='nt':h.verify_private(out)
+        else:self.assertEqual(out.stat().st_mode&0o777,0o600)
         self.assertEqual(self.path.read_bytes(),saved)
         self.assertNotEqual(self.cli(*args).returncode,0)
         self.assertEqual(self.cli("check","--config",str(out)).returncode,0)
     def test_refuses_symlink_preview(self):
-        out=self.root/"link.json"; out.symlink_to(self.root/"missing.json")
+        out=self.root/"link.json"
+        try:out.symlink_to(self.root/"missing.json")
+        except OSError:self.skipTest("Symlink privilege unavailable")
         with self.assertRaises(h.Rejected):h.new_preview_file(self.path,out,self.c)
     def test_cli_probe_read_only_bounded(self):
         r=self.cli("probe","--config",str(self.path),"--kind","light","--limit","1")

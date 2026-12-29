@@ -61,5 +61,6 @@
   ],
   "scenes": [],
   "history_enabled": false,
-  "history_limit": 256
+  "history_limit": 256,
+  "clients": []
 }

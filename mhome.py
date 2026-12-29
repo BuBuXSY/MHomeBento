@@ -73,7 +73,7 @@ def read_command(link,command,args):
 class ManualControlLink(ReadLink):
     """Only for foreground terminal confirmation. Never available to stdio bridge."""
     def check_manual(self):
-        init=self.rpc("initialize",{"protocolVersion":VERSIONS[0],"capabilities":{},"clientInfo":{"name":"MHomeBento-terminal","version":"0.7.0"}})
+        init=self.rpc("initialize",{"protocolVersion":VERSIONS[0],"capabilities":{},"clientInfo":{"name":"MHomeBento-terminal","version":"0.8.0"}})
         if init.get("protocolVersion") not in VERSIONS or init.get("serverInfo",{}).get("name")!="MHomeBento":
             raise LinkError("Endpoint is not MHomeBento")
         self.protocol=init["protocolVersion"]
@@ -102,6 +102,24 @@ class ManualControlLink(ReadLink):
         if not confirm(prompt):return {"status":"cancelled","message":"No command sent"}
         # Do not retry, even on transport error. Gateway revalidates identity and current capability.
         return self.decode_tool(self.rpc("tools/call",{"name":"set_device","arguments":{"device_id":device,"operation":operation,"value":value}}))
+
+    def batch_once(self,actions,confirm):
+        self.check_manual()
+        if not isinstance(actions,list) or not 1<=len(actions)<=5:raise LinkError("Batch needs 1–5 exact actions")
+        # The gateway performs full target/capability checks; the response is compared
+        # to the requested values before presenting a human confirmation.
+        preview=self.decode_tool(self.rpc("tools/call",{"name":"preview_batch","arguments":{"actions":actions}}))
+        rows=preview.get("actions")
+        ticket=preview.get("preview_id")
+        if not isinstance(rows,list) or len(rows)!=len(actions) or not isinstance(ticket,str):
+            raise LinkError("Invalid batch preview")
+        requested=[{k:a[k] for k in ("device_id","operation","value")} for a in actions]
+        actual=[{k:a[k] for k in ("device_id","operation","value")} for a in rows]
+        if json.dumps(actual,sort_keys=True)!=json.dumps(requested,sort_keys=True):raise LinkError("Batch preview differs from the request")
+        lines=["⚠️ 批量操作预览，仅普通灯具/风扇："]
+        for a in actual:lines.append("  "+safe(a["device_id"])+" · "+safe(a["operation"])+" = "+safe(a["value"]))
+        if not confirm("\n".join(lines)):return {"status":"cancelled","message":"No command sent"}
+        return self.decode_tool(self.rpc("tools/call",{"name":"run_batch","arguments":{"preview_id":ticket}}))
 
 def menu(link):
     if not sys.stdin.isatty():raise LinkError("Interactive menu requires a terminal; use a read subcommand instead")
@@ -135,18 +153,25 @@ def main():
     s=sub.add_parser("set",help="仅现场用户手动控制；单独控制凭证、终端确认")
     s.add_argument("device");s.add_argument("operation",choices=OPERATIONS);s.add_argument("value",help="JSON boolean or integer")
     s.add_argument("--control-token-file",type=Path,required=True)
+    b=sub.add_parser("batch",help="Foreground-only exact action list with preview and confirmation")
+    b.add_argument("--actions-file",required=True,type=Path);b.add_argument("--control-token-file",type=Path,required=True)
     a=p.parse_args()
     try:
-        if a.command=="set":
+        if a.command in {"set","batch"}:
             if not sys.stdin.isatty() or not sys.stdout.isatty():raise LinkError("Manual control requires an interactive terminal; no automatic confirmation")
-            value=json.loads(a.value)
-            if type(value) not in {bool,int}:raise LinkError("Use JSON true/false or an integer")
             link=ManualControlLink(a.url,a.control_token_file)
             def confirm(prompt):
                 print(prompt);return input("确认执行请输入 YES：").strip()=="YES"
-            result=link.control_once(a.device,a.operation,value,confirm)
+            if a.command=="batch":
+                if a.actions_file.stat().st_size>16384:raise LinkError("Action file too large")
+                actions=json.loads(a.actions_file.read_text(encoding="utf-8"))
+                result=link.batch_once(actions,confirm)
+            else:
+                value=json.loads(a.value)
+                if type(value) not in {bool,int}:raise LinkError("Use JSON true/false or an integer")
+                result=link.control_once(a.device,a.operation,value,confirm)
             print(json.dumps(result,ensure_ascii=False,allow_nan=False))
-            return 0 if result.get("status") in {"state_matches","cancelled"} else 1
+            return 0 if result.get("status") in {"state_matches","all_reported_states_match","cancelled"} else 1
         link=ReadLink(a.url,a.token_file);link.check()
         if a.command=="menu":menu(link);return 0
         args={}
