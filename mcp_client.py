@@ -12,7 +12,7 @@ from urllib import request, parse, error
 from mhomebento import NoRedirect, Rejected, secret_file, VERSIONS
 
 READ_TOOLS=frozenset({"get_gateway_info","list_devices","get_device_state","get_device_capabilities",
-                      "get_device_compatibility","get_home_snapshot","list_rooms","find_devices","list_scenes"})
+                      "get_device_compatibility","get_connection_status","get_device_profile","get_room_overview","get_device_history","get_home_snapshot","list_rooms","find_devices","list_scenes"})
 MAX_LINE=65536
 MAX_REPLY=1024*1024
 
@@ -72,8 +72,9 @@ class ReadLink:
             if not isinstance(x,dict):raise ValueError()
             return x
         except (KeyError,IndexError,TypeError,ValueError):raise LinkError("Unexpected MCP tool response") from None
-    def check(self,device=None):
-        init=self.rpc("initialize",{"protocolVersion":VERSIONS[0],"capabilities":{},"clientInfo":{"name":"MHomeBento-read-link","version":"0.6.0"}})
+    def check(self,device=None,expected_role="read_only"):
+        if expected_role not in {"read_only","control"}:raise LinkError("Invalid expected role")
+        init=self.rpc("initialize",{"protocolVersion":VERSIONS[0],"capabilities":{},"clientInfo":{"name":"MHomeBento-read-link","version":"0.7.0"}})
         if init.get("protocolVersion") not in VERSIONS or init.get("serverInfo",{}).get("name")!="MHomeBento":
             raise LinkError("Endpoint is not a compatible MHomeBento gateway")
         self.protocol=init["protocolVersion"]
@@ -85,16 +86,21 @@ class ReadLink:
         if "get_gateway_info" not in self.available or "get_device_compatibility" not in self.available:
             raise LinkError("Gateway version lacks required compatibility tools")
         info=self.decode_tool(self.remote_tool("get_gateway_info"))
-        if info.get("mode")!="read_only" or any(t.get("name") in {"set_device","run_scene"} for t in all_tools if isinstance(t,dict)):
-            raise LinkError("Refusing a control token. Use the separate read token.")
+        write_tools={t.get("name") for t in all_tools if isinstance(t,dict) and isinstance(t.get("name"),str) and t.get("name") in {"set_device","run_scene"}}
+        if expected_role=="read_only":
+            if info.get("mode")!="read_only" or write_tools:raise LinkError("Refusing a control token. Use the separate read token.")
+        elif (info.get("mode")!="control" or info.get("scope") not in {"xiaomi_home_only","simulation"}
+              or write_tools!={"set_device","run_scene"}):
+            raise LinkError("Control catalog or authorized official/demo scope not available")
         self.info=info
         report={"connection":"verified","protocol":self.protocol,"gateway":info,"read_tools":sorted(self.available),
-                "device_checked":False,"note":"MCP link only; no actual appliance control or independent physical verification."}
+                "advertised_write_tools":sorted(write_tools),"expected_role":expected_role,"device_checked":False,
+                "note":"MCP link and advertised role only; no actual appliance control or independent physical verification."}
         if device:
             result=self.decode_tool(self.remote_tool("get_device_compatibility",{"device_id":device}))
             report["device_checked"]=True
             # Only selected diagnostic fields; no names/state values or identifiers from the remote reply.
-            report["device_compatibility"]={k:result.get(k) for k in ("read_status","backend_limit","detected_operations","physical_verification")}
+            report["device_compatibility"]={k:result.get(k) for k in ("read_status","backend_limit","detected_operations","currently_verified_operations","physical_verification")}
         return report
     def local_rpc(self,msg):
         def err(code,message):return {"jsonrpc":"2.0","id":msg.get("id") if isinstance(msg,dict) else None,"error":{"code":code,"message":message}}
@@ -106,7 +112,7 @@ class ReadLink:
             if method=="initialize":
                 v=params.get("protocolVersion")
                 result={"protocolVersion":v if v in VERSIONS else self.protocol,
-                        "capabilities":{"tools":{"listChanged":False}},"serverInfo":{"name":"MHomeBento-ReadLink","version":"0.6.0"}}
+                        "capabilities":{"tools":{"listChanged":False}},"serverInfo":{"name":"MHomeBento-ReadLink","version":"0.7.0"}}
             elif method=="ping":result={}
             elif method=="tools/list":result={"tools":list(self.available.values())}
             elif method=="tools/call":
@@ -135,11 +141,12 @@ def main():
     p.add_argument("command",choices=["check","stdio"])
     p.add_argument("--url",required=True);p.add_argument("--token-file",required=True,type=Path)
     p.add_argument("--device",help="Optional exact enrolled ID for check only")
+    p.add_argument("--expect-control",action="store_true",help="Check control token and advertised write tools WITHOUT sending any write; check only")
     a=p.parse_args()
     try:
-        if a.device and a.command!="check":raise LinkError("--device applies only to check")
+        if (a.device or a.expect_control) and a.command!="check":raise LinkError("--device/--expect-control apply only to check")
         link=ReadLink(a.url,a.token_file)
-        report=link.check(a.device)
+        report=link.check(a.device,"control" if a.expect_control else "read_only")
         if a.command=="check":print(json.dumps(report,ensure_ascii=False,indent=2))
         else:link.serve()
     except (LinkError,ValueError,TypeError,AttributeError,KeyError):

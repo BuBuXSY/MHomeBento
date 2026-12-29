@@ -11,7 +11,8 @@ from mhomebento import VERSIONS, OPS
 OPERATIONS=sorted(set().union(*OPS.values()))
 ICON={"light":"💡","fan":"🌀","climate":"❄️","sensor":"🌡️","binary_sensor":"📟","vacuum":"🤖","cover":"🪟","humidifier":"💧","media_player":"🎵"}
 READ_COMMANDS={"home":"get_gateway_info","rooms":"list_rooms","devices":"find_devices",
-               "state":"get_device_state","compat":"get_device_compatibility","scenes":"list_scenes"}
+               "state":"get_device_state","compat":"get_device_compatibility","scenes":"list_scenes",
+               "auth":"get_connection_status","profile":"get_device_profile","room":"get_room_overview","history":"get_device_history"}
 def safe(value):
     """Untrusted names/states cannot emit terminal escape sequences or control lines."""
     return "".join(ch if unicodedata.category(ch) not in {"Cc","Cf","Cs"} else "�" for ch in str(value))[:180]
@@ -36,6 +37,25 @@ def pretty(command,data):
         lines=["📡 "+safe(data.get("device",{}).get("name","?"))+" · "+safe(data.get("state","unknown"))]
         lines += ["  "+safe(k)+": "+safe(v) for k,v in data.get("attributes",{}).items()]
         lines += ["ℹ️ 设备回执，不代表独立物理验证。"]
+    elif command=="auth":
+        lines=["🔐 MCP 凭证已通过｜"+safe(data.get("backend","?")),
+               "📡 官方设备目录："+safe(data.get("directory_status","unknown")),
+               "  已验证登记设备："+safe(data.get("enrolled_verified","—"))+" / "+safe(data.get("enrolled_total","—")),
+               "ℹ️ 不能由目录访问推断小米 OAuth 当前有效；账号授权仍在官方 HA 完成。"]
+    elif command=="profile":
+        lines=["🧩 "+safe(data.get("device",{}).get("name","?"))+" · "+safe(data.get("read_status","unknown")),
+               "  "+safe(data.get("metadata_source","?"))]
+        lines += ["  "+safe(k)+": "+safe(v) for k,v in data.get("metadata",{}).items()]
+        lines += ["  检测能力："+safe(", ".join(data.get("detected_operations",{})) or "无")]
+    elif command=="room":
+        lines=["🏡 "+safe(data.get("room","?"))+" · "+safe(data.get("total",0))+" 台已登记设备",
+               "  当前页：已回执 "+safe(data.get("page_status",{}).get("reported",0))+" · 不可用 "+safe(data.get("page_status",{}).get("unavailable",0))+" · 未知 "+safe(data.get("page_status",{}).get("unknown",0))]
+        lines += ["  "+safe(x.get("device",{}).get("name","?"))+"｜"+safe(x.get("state","unknown"))+"｜"+safe(x.get("device",{}).get("id","?")) for x in data.get("devices",[])]
+        if data.get("next_offset") is not None:lines.append("  下一页：--offset "+safe(data["next_offset"]))
+    elif command=="history":
+        lines=["📜 本次服务运行内的最近记录" if data.get("enabled") else "📜 历史记录未启用"]
+        lines += ["  "+safe(x.get("received_at"))+"｜"+safe(x.get("event"))+"｜"+safe(x.get("status"))+" "+safe(x.get("operation",x.get("state","")))+" "+safe(x.get("value",""))+safe(x.get("unit","")) for x in data.get("events",[])]
+        lines += ["ℹ️ 按需查询和命令尝试记录，非完整米家历史；重启清空。"]
     elif command=="compat":
         lines=["🧩 "+safe(data.get("device",{}).get("name","?"))+" · "+safe(data.get("read_status","unknown")),
                "  "+safe(data.get("backend_limit","")),
@@ -53,7 +73,7 @@ def read_command(link,command,args):
 class ManualControlLink(ReadLink):
     """Only for foreground terminal confirmation. Never available to stdio bridge."""
     def check_manual(self):
-        init=self.rpc("initialize",{"protocolVersion":VERSIONS[0],"capabilities":{},"clientInfo":{"name":"MHomeBento-terminal","version":"0.6.0"}})
+        init=self.rpc("initialize",{"protocolVersion":VERSIONS[0],"capabilities":{},"clientInfo":{"name":"MHomeBento-terminal","version":"0.7.0"}})
         if init.get("protocolVersion") not in VERSIONS or init.get("serverInfo",{}).get("name")!="MHomeBento":
             raise LinkError("Endpoint is not MHomeBento")
         self.protocol=init["protocolVersion"]
@@ -87,16 +107,17 @@ def menu(link):
     if not sys.stdin.isatty():raise LinkError("Interactive menu requires a terminal; use a read subcommand instead")
     print(pretty("home",read_command(link,"home",{})))
     while True:
-        print("\n🏠 米家终端｜1 房间  2 设备  3 状态  4 能力  5 场景  0 退出")
+        print("\n🏠 米家终端｜1 房间  2 设备  3 状态  4 能力  5 场景  6 型号  7 房间概览  8 历史  9 认证  0 退出")
         choice=input("选择：").strip()
         if choice=="0":return
-        cmd={"1":"rooms","2":"devices","3":"state","4":"compat","5":"scenes"}.get(choice)
-        if not cmd:print("请选择 0–5");continue
+        cmd={"1":"rooms","2":"devices","3":"state","4":"compat","5":"scenes","6":"profile","7":"room","8":"history","9":"auth"}.get(choice)
+        if not cmd:print("请选择 0–9");continue
         args={}
         if cmd=="devices":
             room=input("房间（回车全部）：").strip()
             if room:args["room"]=room
-        if cmd in {"state","compat"}:args["device_id"]=input("精确设备 ID：").strip()
+        if cmd in {"state","compat","profile","history"}:args["device_id"]=input("精确设备 ID：").strip()
+        if cmd=="room":args["room"]=input("精确房间名：").strip()
         try:print(pretty(cmd,read_command(link,cmd,args)))
         except LinkError:print("⚠️ 读取失败，请检查设备或网关；没有发送控制命令。")
 
@@ -106,9 +127,11 @@ def main():
     p.add_argument("--token-file",type=Path,default=Path("./config/read.token"))
     p.add_argument("--json",action="store_true",help="机器可读输出；菜单除外")
     sub=p.add_subparsers(dest="command",required=True)
-    for name in ("home","rooms","scenes","menu"):sub.add_parser(name)
+    for name in ("home","rooms","scenes","menu","auth"):sub.add_parser(name)
     d=sub.add_parser("devices");d.add_argument("--room");d.add_argument("--name");d.add_argument("--kind",choices=sorted(ICON))
-    for name in ("state","compat"):sub.add_parser(name).add_argument("device")
+    for name in ("state","compat","profile"):sub.add_parser(name).add_argument("device")
+    room=sub.add_parser("room");room.add_argument("room");room.add_argument("--offset",type=int,default=0);room.add_argument("--limit",type=int,default=5)
+    hist=sub.add_parser("history");hist.add_argument("device");hist.add_argument("--limit",type=int,default=20)
     s=sub.add_parser("set",help="仅现场用户手动控制；单独控制凭证、终端确认")
     s.add_argument("device");s.add_argument("operation",choices=OPERATIONS);s.add_argument("value",help="JSON boolean or integer")
     s.add_argument("--control-token-file",type=Path,required=True)
@@ -128,7 +151,9 @@ def main():
         if a.command=="menu":menu(link);return 0
         args={}
         if a.command=="devices":args={k:v for k,v in (("room",a.room),("name",a.name),("kind",a.kind)) if v}
-        if a.command in {"state","compat"}:args["device_id"]=a.device
+        if a.command in {"state","compat","profile","history"}:args["device_id"]=a.device
+        if a.command=="history":args["limit"]=a.limit
+        if a.command=="room":args={"room":a.room,"offset":a.offset,"limit":a.limit}
         result=read_command(link,a.command,args)
         print(json.dumps(result,ensure_ascii=False,allow_nan=False,indent=2) if a.json else pretty(a.command,result))
         return 0

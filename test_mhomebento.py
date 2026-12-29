@@ -17,7 +17,7 @@ class GatewayTests(unittest.TestCase):
         self.c["allow_writes"]=True
         self.g=h.Gateway(self.c,self.root)
     def test_read_token_never_sees_control(self):
-        self.assertEqual(len(self.g.tools("read")),10)
+        self.assertEqual(len(self.g.tools("read")),14)
         with self.assertRaises(h.Rejected): self.g.tool("set_device",{"device_id":"living_room_light","operation":"power","value":True},"read")
         self.assertEqual(self.g.backend.read(self.g.devices["living_room_light"])["state"],"off")
     def test_room_scope_and_snapshot(self):
@@ -304,6 +304,31 @@ class HTTPTests(unittest.TestCase):
         FakeHA.members=None
         with self.assertRaises(h.Rejected):g.read_device(g.devices["lamp"])
         self.assertEqual(FakeHA.calls,[])
+    def test_official_profile_filters_private_metadata(self):
+        g=self.server.gateway
+        FakeHA.members[0].update(manufacturer="Xiaomi",model="example-model",sw_version="1.0",serial_number="private-serial")
+        r=g.tool("get_device_profile",{"device_id":"lamp"},"read")
+        self.assertEqual(r["metadata"],{"manufacturer":"Xiaomi","model":"example-model","sw_version":"1.0"})
+        self.assertNotIn("private-serial",json.dumps(r))
+        self.assertNotIn("a"*32,json.dumps(r))
+        FakeHA.members[0]["ha_device_id"]="b"*32
+        r=g.tool("get_device_profile",{"device_id":"lamp"},"read")
+        self.assertEqual(r["read_status"],"unavailable");self.assertEqual(r["metadata"],{})
+    def test_official_connection_not_claiming_xiaomi_login(self):
+        g=self.server.gateway
+        r=g.tool("get_connection_status",{},"read")
+        self.assertEqual(r["directory_status"],"accessible")
+        self.assertEqual(r["enrolled_verified"],1)
+        self.assertEqual(r["enrolled_bound"],1)
+        self.assertEqual(r["xiaomi_account_status"],"not_verified")
+        FakeHA.members=None
+        self.assertEqual(g.tool("get_connection_status",{},"read")["directory_status"],"unavailable")
+    def test_official_history_refuses_changed_identity(self):
+        g=self.server.gateway;g.history_enabled=True;g.devices["lamp"]["record_history"]=True
+        g.tool("get_device_state",{"device_id":"lamp"},"read")
+        self.assertEqual(g.tool("get_device_history",{"device_id":"lamp"},"read")["retained"],1)
+        FakeHA.members[0]["ha_device_id"]="b"*32
+        with self.assertRaises(h.Rejected):g.tool("get_device_history",{"device_id":"lamp"},"read")
     def test_sdk_e2e(self):
         from mcp import ClientSession
         from mcp.client.streamable_http import streamable_http_client
@@ -313,7 +338,7 @@ class HTTPTests(unittest.TestCase):
                 async with ClientSession(r,w) as session:
                     initialized=await session.initialize()
                     self.assertEqual(initialized.serverInfo.name,"MHomeBento")
-                    self.assertEqual(len((await session.list_tools()).tools),12)
+                    self.assertEqual(len((await session.list_tools()).tools),16)
                     out=await session.call_tool("get_device_state",{"device_id":"lamp"})
                     self.assertNotIn("private_data",out.content[0].text)
                     out=await session.call_tool("set_device",{"device_id":"lamp","operation":"power","value":True})
