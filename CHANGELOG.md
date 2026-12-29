@@ -4,6 +4,7 @@
 - Optional independent community account provider (mijiaAPI 5.0.0 separate executable, upstream owner QR login, home selection, exact device/model/spec catalog and read-only properties). No proprietary cloud auth code copied; no ambiguous/shared cloud writes and no real accounts tested.
 - Native MIoT read-only sensor, humidifier and air purifier capability extensions; preview-first owner-approved grants for ordinary lights and fans, separate control token, live read-only capability checks.
 - Paged whole-home terminal overview, scoped independent native/read-only community client access, optional explicitly confirmed foreground manual control and local status watcher.
+- Research-only exact raw cloud power worker under a separate GPL-compatible license, tests prove no redirect resend and reject uncertain/unauthorized simulated results. Not bundled or exposed as production MCP.
 - Native and container distributions remain separate; the container image intentionally does not embed community login components.
 
 ## 0.10.0

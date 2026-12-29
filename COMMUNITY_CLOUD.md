@@ -105,3 +105,7 @@ duplicate identities, exact read verification, failed/offline states, payload
 decoding and denial of auth, scene and write tools. The independently installed 5.0.0 wheel was also started in a disposable empty owner directory: actual stdio initialize/list_tools succeeded with 14 tool schemas, no login tool called, and no auth.json created. These tests do not represent live Xiaomi account or appliance validation. Provider compatibility must be
 retested when updating the pin; optional community integrations must fail closed
 rather than auto-upgrade or silently switch provider.
+
+## 🔬 Exact-property cloud control research (not production MCP)
+
+An independently licensed GPL-compatible [one-shot research worker](experiments/community-power-worker/README.md) is kept under experiments. It tests the documented raw DID/SIID/PIID property API with exact owner UID/home/model checks, shared-device refusal, a unique public light/fan power mapping, zero-retry transport, no redirect resend, exact response and fresh readback. It requires a separate explicit interactive owner pilot; never expose it as an MCP tool or run a real pilot without reviewing the actual appliance and accepting that an uncertain result is not success. The worker is excluded from source release packages and Docker images. No household account or appliance was involved in the offline tests.

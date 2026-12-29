@@ -203,3 +203,7 @@ jobs:
         env:
           MHOME_SMOKE_PROVIDER: ${{ runner.temp }}/mhome-community-provider/bin/mijiaAPI
         run: python -m unittest -v test_community_backend test_community_setup test_independent_v011
+      - name: Offline-only research worker, no account or appliance
+        run: |
+          cd experiments/community-power-worker
+          "$RUNNER_TEMP/mhome-community-provider/bin/python" -m unittest -v
