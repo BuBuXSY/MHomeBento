@@ -75,7 +75,7 @@ jobs:
           python "$DEST-next/mhomebento.py" check --config "$DEST/config/config.json"
       - name: Windows install and staged upgrade
         if: runner.os == 'Windows'
-        shell: powershell
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $dest = Join-Path $env:RUNNER_TEMP ('mhomebento-' + [Guid]::NewGuid().ToString('N'))

@@ -14,11 +14,12 @@ class PrivateFileError(Exception):pass
 _WIN_CHECK = r"""
 $ErrorActionPreference='Stop'
 $p=$env:MHOME_PRIVATE_PATH
-$item=Get-Item -LiteralPath $p -Force
-if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'reparse' }
-if (($env:MHOME_PRIVATE_KIND -eq 'directory') -ne $item.PSIsContainer) { throw 'wrong type' }
+$attrs=[System.IO.File]::GetAttributes($p)
+if (($attrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'reparse' }
+$isDir=(($attrs -band [System.IO.FileAttributes]::Directory) -ne 0)
+if (($env:MHOME_PRIVATE_KIND -eq 'directory') -ne $isDir) { throw 'wrong type' }
 $sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User
-$acl=Get-Acl -LiteralPath $p
+if ($isDir) { $acl=[System.IO.Directory]::GetAccessControl($p) } else { $acl=[System.IO.File]::GetAccessControl($p) }
 $owner=$acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
 $allowed=@($sid.Value,'S-1-5-18','S-1-5-32-544')
 if ($owner -notin $allowed) { throw 'owner' }
@@ -32,12 +33,12 @@ foreach ($r in $rules) {
   }
 }
 if (-not $ownerAccess) { throw 'service user not explicit' }
-Write-Output 'MHOME_PRIVATE_OK'
+[Console]::WriteLine('MHOME_PRIVATE_OK')
 """
 _WIN_CREATE = r"""
 $ErrorActionPreference='Stop'
 $p=$env:MHOME_PRIVATE_PATH
-if (Test-Path -LiteralPath $p) { throw 'exists' }
+if ([System.IO.Directory]::Exists($p) -or [System.IO.File]::Exists($p)) { throw 'exists' }
 $sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User
 $acl=[System.Security.AccessControl.DirectorySecurity]::new()
 $acl.SetOwner($sid)
@@ -48,7 +49,7 @@ $access=[System.Security.AccessControl.AccessControlType]::Allow
 $rule=[System.Security.AccessControl.FileSystemAccessRule]::new($sid,[System.Security.AccessControl.FileSystemRights]::FullControl,$inherit,$prop,$access)
 $acl.AddAccessRule($rule)
 [System.IO.Directory]::CreateDirectory($p,$acl) | Out-Null
-Write-Output 'MHOME_PRIVATE_OK'
+[Console]::WriteLine('MHOME_PRIVATE_OK')
 """
 
 def _windows(script,path,kind):
