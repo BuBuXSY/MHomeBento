@@ -34,7 +34,7 @@
 
 ```sh
 python3 lite_backend.py doctor
-DEST="$HOME/mhomebento-lite"
+DEST="$(cd "$HOME" && pwd -P)/mhomebento-lite"
 python3 lite_backend.py prepare --dir "$DEST"    # 仅预览
 python3 lite_backend.py prepare --dir "$DEST" --apply
 python3 lite_backend.py plugin --dir "$DEST"    # 仅预览官方来源和版本
@@ -57,7 +57,7 @@ docker compose --project-directory $Dest -f "$Dest/compose.yaml" config --quiet
 docker compose --project-directory $Dest -f "$Dest/compose.yaml" up -d
 ```
 
-`--port` 可以在 prepare 时选择其它本地 HA 端口（1024–65535）；拒绝覆盖旧目录。
+`--port` 可以在 prepare 时选择其它本地 HA 端口（1024–65535）；拒绝覆盖旧目录；路径必须使用真实物理目录，拒绝符号链接及 Windows reparse point。
 `doctor` 只读取本地 Docker 上下文与资源，如果 `DOCKER_HOST` 或远程 context 存在则不探测远程服务。
 `prepare --apply` 仅写入新私有目录、固定官方多架构镜像和网关配置，默认禁止写入设备。
 `plugin --apply` 从 [小米官方发布](https://github.com/XiaoMi/ha_xiaomi_home/releases/tag/v0.5.0)

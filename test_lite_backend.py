@@ -11,7 +11,9 @@ from private_files import verify_private
 class LiteTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
-        self.root=Path(self.tmp.name)/"deployment"
+        # macOS tempfile may be under /var, a system symlink to /private/var.
+        # Canonicalize the test parent we created, not untrusted production input.
+        self.root=Path(self.tmp.name).resolve(strict=True)/"deployment"
     def ready(self):return lite.prepare(self.root,8127,True)
     def test_preview_is_nonmutating(self):
         self.assertTrue(lite.prepare(self.root,8127)["preview_only"])
@@ -35,6 +37,15 @@ class LiteTests(unittest.TestCase):
         with self.assertRaises(lite.LiteError):lite.prepare(Path("relative"),8127,True)
         with self.assertRaises(lite.LiteError):lite.prepare(self.root,80,True)
         self.assertFalse(self.root.exists())
+    @unittest.skipIf(os.name=="nt","POSIX symlink fixture; Windows ACL/reparse guards tested separately")
+    def test_symlink_parent_still_rejected(self):
+        link=self.root.parent/"alias"
+        actual=self.root.parent/"actual"
+        actual.mkdir()
+        link.symlink_to(actual,target_is_directory=True)
+        with self.assertRaises(lite.LiteError):
+            lite.prepare(link/"deployment",8127,True)
+        self.assertFalse((actual/"deployment").exists())
     def test_plugin_preview_and_live_refusal(self):
         self.ready()
         with patch.object(lite,"run_git",side_effect=AssertionError("no clone")):
