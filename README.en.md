@@ -1,15 +1,36 @@
-# 🏠 MHomeBento 0.5.0
+# 🏠 MHomeBento 0.6.0 · Mi Home Terminal / MCP
 
 [简体中文](README.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
 
-MHomeBento is an experimental lightweight **owner-controlled MCP gateway** for OpenWrt and Linux. Connect an AI client to a home via a private HTTPS endpoint. It does not run an LLM, expose a public home network, or automatically control devices.
+MHomeBento is an independent, experimental lightweight **Mi Home terminal and owner-controlled MCP gateway** for OpenWrt and Linux. Mi Home only; not a general smart home platform or official Xiaomi product. Connect an AI client to a home via a private HTTPS endpoint. It does not run an LLM, expose a public home network, or automatically control devices.
 
 | Backend | Runtime and scope |
 |---|---|
 | Demo | Python 3.10+ standard library; simulated devices, safe to try |
 | Home Assistant | Official Xiaomi Home integration and HA REST; reviewed enrollment, ordinary light/fan/cooling and robot vacuum controls |
-| MIoT LAN | Optional python-miio, compatible local devices only, exact model and reviewed power/property mapping |
-| Community Mi Home cloud | Python 3.11+ and separately installed mijia-mcp 0.1.0; strictly read-only, owner-authorized upstream only; not an official Xiaomi API |
+| MIoT LAN (legacy experimental, opt-in) | Optional python-miio, compatible local devices only, exact model and reviewed power/property mapping |
+| Community Mi Home cloud (legacy experimental, opt-in) | Python 3.11+ and separately installed mijia-mcp 0.1.0; strictly read-only, owner-authorized upstream only; not an official Xiaomi API |
+
+## 🆕 v0.6: Mi Home-only terminal
+
+The official Xiaomi Home integration in HA is the supported route. Only its integration members can be read or controlled; the gateway rechecks membership and a reviewed HA device-registry ID before any write. Previously configured HA entities without a binding remain read-only after membership verification. Re-discover locally and review identity before filling `ha_device_id`; no automatic binding changes. Other HA integrations are out of scope. The two historical experimental Mi Home adapters require explicit `experimental_mi_home: true`, are not official, and are not accepted by manual terminal control. No non-Mi Home protocols, generic backend expansion, unofficial OAuth impersonation, or copy of the restricted [Miloco SDK](https://github.com/XiaoMi/xiaomi-miloco).
+
+Use the same running gateway for AI and the terminal:
+```sh
+python3 mhome.py menu
+python3 mhome.py devices --room Living --kind light
+python3 mhome.py state living_room_light
+python3 mhome.py compat living_room_light
+python3 mhome.py scenes
+python3 mhome.py --json devices
+```
+Default loopback HTTP and local read.token; specify `--url` and `--token-file` before the command as needed for a trusted private HTTPS endpoint.
+
+Manual device control is a separate foreground command, using the owner's control token, exact verified compatibility and a real TTY confirmation:
+```sh
+python3 mhome.py set living_room_light power true --control-token-file ./config/control.token
+```
+An operator must type YES; no noninteractive confirmation, retries, or cloud experimental control. These commands are for explicitly authorized appliances; the stdio bridge remains read-only. Device names are sanitized for terminal display. Real devices and Muse still need acceptance.
 
 ## Quick start (demo)
 ```sh
@@ -61,7 +82,7 @@ A fresh directory is required. No credentials are copied and no running service 
 - Review [Chinese setup guide](README.md) and examples for HA, MIoT LAN, and optional cloud. Account authorization is always performed by the owner in the upstream integration. Never place Xiaomi/HA credentials, device tokens or home data in a Git repo or chat.
 - `discover` and `import-preview` are local CLI commands. New devices are read-only; existing permissions are preserved. Only the owner applies the preview.
 - Separate read and control credentials. Writes off by default. Per-device operation lists, state/range checks and explicit command intention are enforced. Curated light/fan scenes preview then consume a single-use ticket; partial failure stops, no automatic rollback or retry. No locks, security cameras, generic power switches, heaters or raw commands.
-- The optional community cloud adapter is read-only even if a caller requests writing. Use Xiaomi's official HA integration where possible. Cloud credentials are managed by the separate upstream process; not exposed as MCP tools.
+- The explicitly enabled legacy community cloud adapter is read-only even if a caller requests writing. Use Xiaomi's official HA integration where possible. Cloud credentials are managed by the separate upstream process; not exposed as MCP tools.
 - The web dashboard is read-only: no persistent token storage, no external assets, no controls.
 
 ## Testing

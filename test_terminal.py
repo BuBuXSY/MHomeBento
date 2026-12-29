@@ -1,0 +1,72 @@
+"""End-to-end terminal reads and manually-confirmed demo control; no appliances."""
+import json
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from http.server import HTTPServer
+from unittest.mock import MagicMock
+import mhomebento as h
+import mhome as t
+from mcp_client import LinkError
+
+class TerminalTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
+        self.root=Path(self.temp.name);h.init(self.root)
+        self.cfg=json.loads((self.root/"config.json").read_text())
+        self.cfg["allow_writes"]=True
+        self.s=HTTPServer(("127.0.0.1",0),h.Handler);self.host=f"127.0.0.1:{self.s.server_port}"
+        self.cfg["allowed_hosts"]=[self.host]
+        self.g=h.Gateway(self.cfg,self.root);self.s.gateway=self.g
+        threading.Thread(target=self.s.serve_forever,daemon=True).start()
+        self.addCleanup(self.s.server_close);self.addCleanup(self.s.shutdown)
+        self.url=f"http://{self.host}/mcp";self.id="living_room_light"
+        self.script=str(Path(t.__file__).resolve())
+    def cli(self,*args):
+        return subprocess.run([sys.executable,self.script,"--url",self.url,"--token-file",str(self.root/"read.token"),*args],capture_output=True,text=True)
+    def test_terminal_real_cli_home_and_rooms(self):
+        r=self.cli("home");self.assertEqual(r.returncode,0,r.stderr);self.assertIn("MHomeBento 0.6.0",r.stdout)
+        r=self.cli("rooms");self.assertEqual(r.returncode,0,r.stderr);self.assertIn("客厅",r.stdout)
+    def test_terminal_exact_state_and_find(self):
+        r=self.cli("--json","devices","--kind","light");self.assertEqual(r.returncode,0,r.stderr)
+        rows=json.loads(r.stdout)["devices"];self.assertEqual([x["id"] for x in rows],[self.id])
+        r=self.cli("state",self.id);self.assertEqual(r.returncode,0,r.stderr);self.assertIn("off",r.stdout)
+        self.assertNotIn((self.root/"read.token").read_text().strip(),r.stdout)
+    def test_terminal_pipe_cannot_control(self):
+        r=self.cli("set",self.id,"power","true","--control-token-file",str(self.root/"control.token"))
+        self.assertNotEqual(r.returncode,0)
+        self.assertEqual(self.g.backend.states[self.id]["state"],"off")
+    def test_manual_dry_confirm_cancel(self):
+        link=t.ManualControlLink(self.url,self.root/"control.token")
+        self.g.backend.set=MagicMock()
+        result=link.control_once(self.id,"power",True,lambda prompt:False)
+        self.assertEqual(result["status"],"cancelled");self.g.backend.set.assert_not_called()
+    def test_manual_control_demo_once(self):
+        link=t.ManualControlLink(self.url,self.root/"control.token")
+        confirm=MagicMock(return_value=True)
+        result=link.control_once(self.id,"power",True,confirm)
+        self.assertEqual(result["status"],"state_matches");confirm.assert_called_once()
+        self.assertEqual(self.g.backend.states[self.id]["state"],"on")
+    def test_manual_invalid_or_read_token_never_dispatch(self):
+        self.g.backend.set=MagicMock()
+        for file,op,val in (("read.token","power",True),("control.token","brightness",999),("control.token","power",1),("control.token","vacuum_start",True)):
+            with self.subTest(file=file,op=op,val=val),self.assertRaises(LinkError):
+                t.ManualControlLink(self.url,self.root/file).control_once(self.id,op,val,lambda prompt:True)
+        self.g.backend.set.assert_not_called()
+    def test_terminal_names_strip_escape_and_newline(self):
+        pretty=t.pretty("devices",{"devices":[{"id":"lamp","name":"x\x1b[2J\nspoof","kind":"light","room":"Study"}]})
+        self.assertNotIn("\x1b",pretty);self.assertNotIn("\nspoof",pretty)
+    def test_unofficial_requires_explicit_legacy_opt_in(self):
+        for backend in ("miot_lan","mijia_cloud"):
+            with self.subTest(backend=backend),self.assertRaisesRegex(h.Rejected,"experimental_mi_home"):
+                h.Gateway(dict(self.cfg,backend=backend),self.root)
+    def test_terminal_control_uncertain_no_retry(self):
+        link=t.ManualControlLink(self.url,self.root/"control.token")
+        self.g.backend.set=MagicMock(side_effect=h.Rejected("timeout"))
+        with self.assertRaises(LinkError):link.control_once(self.id,"power",True,lambda prompt:True)
+        self.g.backend.set.assert_called_once()
+
+if __name__=="__main__":unittest.main()
