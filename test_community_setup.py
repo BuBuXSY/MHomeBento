@@ -17,6 +17,15 @@ class SetupTests(unittest.TestCase):
         self.exe=self.root/("mijiaAPI.exe" if os.name=="nt" else "mijiaAPI")
         self.exe.write_text("fixture"); self.exe.chmod(0o700)
         self.dest=self.root/"gateway"
+    @unittest.skipIf(os.name=="nt","POSIX owner-only mode")
+    def test_bad_auth_hint_never_reads_or_repairs(self):
+        f=self.state/"auth.json";f.chmod(0o660)
+        with patch.object(c,"MijiaProvider",side_effect=AssertionError("no provider launch")):
+            with self.assertRaisesRegex(BridgeError,"login -p"):
+                c.prepare(self.dest,self.exe,self.state,"home-a")
+        self.assertEqual(f.stat().st_mode & 0o777,0o660)
+        self.assertFalse(self.dest.exists())
+
     def test_preview_apply_no_login_or_write(self):
         with patch.object(c,"MijiaProvider",side_effect=AssertionError("no provider startup")):
             self.assertTrue(c.prepare(self.dest,self.exe,self.state,"home-a")["preview_only"])

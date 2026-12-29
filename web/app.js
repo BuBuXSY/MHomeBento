@@ -1,8 +1,8 @@
 "use strict";
 const $ = id => document.getElementById(id);
 let token = "", nextOffset = null, nonce = 0, currentOffset = 0, busy = false, epoch = 0, previousOffsets = [];
-const labels={light:"灯具",fan:"风扇/净化器",climate:"空调",sensor:"传感器",binary_sensor:"二元传感器",vacuum:"扫地机",cover:"窗帘",humidifier:"加湿器",media_player:"媒体设备"};
-const icons={light:"💡",fan:"🌀",climate:"❄️",sensor:"🌡️",binary_sensor:"📟",vacuum:"🤖",cover:"🪟",humidifier:"💧",media_player:"🎵"};
+const labels={light:"灯具",fan:"风扇/净化器",climate:"空调",sensor:"传感器",binary_sensor:"二元传感器",vacuum:"扫地机",cover:"窗帘",humidifier:"加湿器",media_player:"媒体设备",switch:"开关/插座"};
+const icons={light:"💡",fan:"🌀",climate:"❄️",sensor:"🌡️",binary_sensor:"📟",vacuum:"🤖",cover:"🪟",humidifier:"💧",media_player:"🎵",switch:"🔌"};
 function note(message){$("status").textContent=message;}
 function element(tag, text, klass){const e=document.createElement(tag);if(text!==undefined)e.textContent=String(text);if(klass)e.className=klass;return e;}
 async function call(name,args={}){

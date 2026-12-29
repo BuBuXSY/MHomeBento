@@ -64,6 +64,15 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(report["counts"]["query_failed"],1)
         self.assertEqual(report["devices"][0]["detected_operations"],[])
 
+    def test_audit_profiles_only_bounded_known_timing(self):
+        link=MagicMock();link.info={"mode":"read_only","scope":"experimental_mi_home","backend":"community_cloud","devices":1}
+        data={"device":{"id":"lamp"},"read_status":"reported","physical_verification":False,"read_diagnostics":{"reason":"reported","timing_ms":{"session_ms":24,"property_ms":1250,"directory_ms":-1,"secret":"never export","not_a_stage":99}}}
+        with unittest.mock.patch.object(t,"read_command",side_effect=[{"devices":[{"id":"lamp","kind":"light"}]},data]):report=t.audit(link)
+        self.assertIn("elapsed_ms",report)
+        self.assertIn("elapsed_ms",report["devices"][0])
+        self.assertEqual(report["devices"][0]["provider_timing_ms"],{"session_ms":24,"property_ms":1250})
+        self.assertEqual(report["provider_timing_aggregate"]["property_ms"],{"sum_ms":1250,"samples":1})
+
     def test_audit_standalone_not_a_verified_home(self):
         link=MagicMock()
         link.info={"mode":"read_only","scope":"awaiting_official_authorization","backend":"standalone"}

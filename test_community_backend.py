@@ -130,6 +130,50 @@ class CommunityTests(unittest.TestCase):
             with self.assertRaises(BridgeError):
                 p.call(name,{})
 
+    def test_new_independent_categories_only_read_candidates(self):
+        cats={"switch":"switch","outlet":"switch","night-light":"light","occupancy-sensor":"binary_sensor","magnet-sensor":"binary_sensor","motion-sensor":"binary_sensor","television":"media_player"}
+        inputs=[dict(LIGHT,did=f"dev{i}",spec_type=f"urn:miot-spec-v2:device:{cat}:0000A001:test:1") for i,cat in enumerate(cats)]
+        inputs.append(dict(LIGHT,did="excluded",spec_type="urn:miot-spec-v2:device:camera:0000A001:test:1"))
+        rows,report=catalog_coverage(inputs,HOME)
+        self.assertEqual({r["category"]:r["kind"] for r in rows},cats)
+        self.assertEqual(report["counts"]["unsupported_category"],1)
+        self.assertTrue(all(r["allowed_ops"]==[] for r in rows))
+        import mhomebento as gateway
+        for r in rows:
+            check_identity(r)
+            self.assertIn(r["kind"],gateway.DOMAINS)
+
+    def test_switch_multichannel_ambiguity_not_guessed(self):
+        row=dict(LIGHT,spec_type="urn:miot-spec-v2:device:switch:0000A001:test:1")
+        prop=SPEC["properties"][0]
+        p=self.provider([[row],{"spec_type":row["spec_type"],"properties":[prop,dict(prop,name="on_3_1")]}])
+        result=p.read(candidate_rows([row],HOME)[0])
+        self.assertEqual(result["state"],"unknown")
+        self.assertEqual(p.call.call_count,2)
+
+    def test_speaker_enum_and_volume_are_measurements_not_power(self):
+        row=dict(LIGHT,spec_type="urn:miot-spec-v2:device:speaker:0000A001:test:1")
+        enum={"name":"playing-state","type":"uint","rw":"r","method":{"siid":2,"piid":2},"value-list":[{"value":0,"description":"Idle"},{"value":1,"description":"Playing"}]}
+        volume={"name":"volume","type":"uint","rw":"r","method":{"siid":3,"piid":1},"range":[0,100,1],"unit":"percentage"}
+        public={"service":"play-control","property":"playing-state","siid":2,"piid":2,"format":"uint8","values":[{"value":0,"description":"Idle"},{"value":1,"description":"Playing"}]}
+        p=self.provider([[row],{"spec_type":row["spec_type"],"properties":[enum,volume]},{"playing-state":1,"volume":35}])
+        with patch("community_backend.public_spec_metadata",return_value=[public]):
+            result=p.read(candidate_rows([row],HOME)[0])
+        self.assertEqual(result["state"],"measurement")
+        self.assertEqual(result["attributes"],{"playing_state_code":1,"volume_percent":35})
+
+    def test_sensor_enum_must_match_exact_public_values(self):
+        row=dict(LIGHT,spec_type="urn:miot-spec-v2:device:magnet-sensor:0000A001:test:1")
+        prop={"name":"contact-state","type":"uint","rw":"r","method":{"siid":2,"piid":1},"value-list":[{"value":0},{"value":1}]}
+        base={"service":"magnet-sensor","property":"contact-state","siid":2,"piid":1,"format":"uint8","values":[{"value":0},{"value":1}]}
+        spec={"spec_type":row["spec_type"],"properties":[prop]}
+        for public,value,expected,calls in [(base,1,"measurement",3),(base,True,"unknown",3),(base,99,"unknown",3),(dict(base,piid=2),1,"unknown",2),(dict(base,values=[{"value":1}]),1,"unknown",2)]:
+            with self.subTest(public=public,value=value):
+                p=self.provider([[row],spec,{"contact-state":value}])
+                with patch("community_backend.public_spec_metadata",return_value=[public]):result=p.read(candidate_rows([row],HOME)[0])
+                self.assertEqual(result["state"],expected);self.assertEqual(p.call.call_count,calls)
+                self.assertEqual(result["attributes"],{"contact_state_code":1} if expected=="measurement" else {})
+
     def test_provider_result_format(self):
         result=SimpleNamespace(isError=False,structuredContent={"result":'{"on": true}'},content=[])
         self.assertEqual(decode_json_result(result),{"on":True})
@@ -236,7 +280,11 @@ for line in sys.stdin:
                 ["start","list_devices","start","get_device_spec","start","get_device_properties"])
             (state/"events.txt").unlink()
             improved=time.monotonic()
-            self.assertEqual(provider.read(d)["state"],"on")
+            read=provider.read(d)
+            self.assertEqual(read["state"],"on")
+            timing=read["read_diagnostics"]["timing_ms"]
+            self.assertEqual(set(timing),{"session_ms","directory_ms","spec_ms","property_ms","local_validation_ms","total_ms"})
+            self.assertTrue(all(type(v) is int and v>=0 for v in timing.values()))
             improved=time.monotonic()-improved
             print(f"Fixture startup comparison: 3 -> 1 subprocess; {baseline:.3f}s -> {improved:.3f}s (synthetic timing only)")
             self.assertEqual((state/"events.txt").read_text().splitlines(),

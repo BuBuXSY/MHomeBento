@@ -3,13 +3,14 @@
 import argparse
 import json
 import sys
+import time
 import unicodedata
 from pathlib import Path
 from mcp_client import LinkError, ReadLink
 from mhomebento import VERSIONS, OPS, VERSION
 
 OPERATIONS=sorted(set().union(*OPS.values()))
-ICON={"light":"💡","fan":"🌀","climate":"❄️","sensor":"🌡️","binary_sensor":"📟","vacuum":"🤖","cover":"🪟","humidifier":"💧","air_purifier":"🌬️","media_player":"🎵"}
+ICON={"light":"💡","fan":"🌀","climate":"❄️","sensor":"🌡️","binary_sensor":"📟","vacuum":"🤖","cover":"🪟","humidifier":"💧","air_purifier":"🌬️","media_player":"🎵","switch":"🔌"}
 READ_COMMANDS={"home":"get_gateway_info","rooms":"list_rooms","devices":"find_devices",
                "state":"get_device_state","compat":"get_device_compatibility","scenes":"list_scenes",
                "auth":"get_connection_status","profile":"get_device_profile","room":"get_room_overview","history":"get_device_history","overview":"get_home_snapshot"}
@@ -84,6 +85,7 @@ def audit(link, offset=0, limit=5, room=None):
     if not isinstance(link.info, dict) or link.info.get("mode") != "read_only":
         raise LinkError("Audit requires the read-only token")
     gateway = link.info
+    audit_started=time.monotonic()
     report = {"version": gateway.get("version"), "backend": gateway.get("backend"),
               "simulation": gateway.get("simulated") is True, "scope": gateway.get("scope"),
               "offset": offset, "limit": limit, "enrolled_total": None,
@@ -106,6 +108,7 @@ def audit(link, offset=0, limit=5, room=None):
     report["next_offset"] = offset + limit if offset + limit < len(rows) else None
     counts = {"reported": 0, "unavailable": 0, "unknown": 0, "query_failed": 0}
     for row in rows[offset:offset+limit]:
+        row_started=time.monotonic()
         result = {"id": row["id"], "kind": row.get("kind") if row.get("kind") in ICON else "unknown",
                   "status": "query_failed", "detected_operations": [],
                   "currently_verified_operations": []}
@@ -121,7 +124,10 @@ def audit(link, offset=0, limit=5, room=None):
                 result["read_reason"] = diagnostic["reason"]
                 raw_counts=diagnostic.get("counts",{})
                 if isinstance(raw_counts,dict):
-                    result["read_diagnostic_counts"] = {k:v for k,v in raw_counts.items() if k in {"missing_or_ambiguous_property","unverified_numeric_metadata"} and type(v) is int and 0<=v<=10}
+                    result["read_diagnostic_counts"] = {k:v for k,v in raw_counts.items() if k in {"missing_or_ambiguous_property","unverified_numeric_metadata","unverified_enum_metadata"} and type(v) is int and 0<=v<=10}
+                timing=diagnostic.get("timing_ms",{})
+                if isinstance(timing,dict):
+                    result["provider_timing_ms"]={k:v for k,v in timing.items() if k in {"session_ms","directory_ms","spec_ms","property_ms","local_validation_ms","total_ms"} and type(v) is int and 0<=v<=120000}
             for field in ("detected_operations", "currently_verified_operations"):
                 caps = data.get(field, {})
                 if not isinstance(caps, dict):
@@ -131,9 +137,16 @@ def audit(link, offset=0, limit=5, room=None):
         except (LinkError, ValueError, KeyError, TypeError, AttributeError, OSError):
             # Never retry or silently count missing rows as successful.
             result.update(status="query_failed", detected_operations=[], currently_verified_operations=[])
+        result["elapsed_ms"]=max(0,round((time.monotonic()-row_started)*1000))
         counts[result["status"]] += 1
         report["devices"].append(result)
-    report.update(status="page_checked", counts=counts,
+    timings={}
+    for result in report["devices"]:
+        for key,value in result.get("provider_timing_ms",{}).items():
+            agg=timings.setdefault(key,{"sum_ms":0,"samples":0})
+            agg["sum_ms"]+=value;agg["samples"]+=1
+    report["provider_timing_aggregate"]=timings
+    report.update(status="page_checked", counts=counts, elapsed_ms=max(0,round((time.monotonic()-audit_started)*1000)),
                   all_page_reported=bool(report["devices"]) and counts["reported"]==len(report["devices"]),
                   note="State and capability reports only. Read-token permissions are not owner control permissions. Compare against the Mi Home app; unlisted devices and physical actions are not verified.")
     return report

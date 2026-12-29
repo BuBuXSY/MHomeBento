@@ -185,3 +185,14 @@ a physical change or mark 1.0.0 ready.
 ### 查询提速与隔离
 
 社区 provider 的一次设备状态读取现在使用一个短生命周期 stdio MCP 进程，依次验证最新家庭目录、精确型号规格、只读属性；每次调用仍验证白名单、私有授权文件存在及权限、工具参数和响应，之后关闭该进程。此前同样三步分别启动进程。离线设备仍只查目录；设备不再匹配立即终止。不同设备、不同家庭、不同客户端不共享长驻会话、授权、目录、在线状态或测量值。任何失败都不会用旧值冒充最新状态。单次事务限时 42 秒，不重试，也不会并行冲击上游。真实耗时仍取决于网络、设备和上游，首次公开规格查询可能较慢；不要把本地模拟的时间当成家中速度。
+
+
+### 扩展目录及同环境性能对账 / Expanded read-only inventory and timing
+
+独立社区后端增加开关、插座、夜灯、人体/存在/门磁传感器、电视的只读目录候选；不包含门锁、摄像头、视频门铃、烹饪设备。候选不等于可读：事件型设备、重复属性或无有效回执仍为 unknown；多路开关不猜测通道。音箱、电视可尝试精确音量百分比、静音及播放状态码。传感器的枚举/布尔状态必须与公开完整 MIoT URN、SIID/PIID、格式以及枚举码集合（如适用）匹配；原始状态码作为观测，不推测人体存在、门窗开闭或设备电源。云写和动作始终禁用。
+
+`audit --json` 输出 `elapsed_ms`、每台 `provider_timing_ms` 以及 `provider_timing_aggregate`（仅次数和毫秒汇总、无需分享私有设备信息）。各阶段为独立进程初始化+握手、最新目录、规格读取、属性查询、本地验证（含补充公开规格查询）、事务总耗时，不附网络地址/认证内容。缺阶段或失败时不可补零。退出码 0 代表本页全 reported；1 可能只是合法的部分回执，先解析 `status=page_checked`、counts、next_offset，不要将所有 1 当网络故障。
+
+同一台普通用户主机、相同网络和固定 provider 版本，用隔离测试目录对同一组设备重复 `audit --offset 0 --limit 5`（分开冷/热运行）；不要同时启动多个访问同一 provider 授权的查询。仅比较相同可读设备及采样口径，匿名汇总阶段耗时和失败数，不公开 JSON 中的设备标识或配置。先诊断瓶颈再决定优化，不降低实时身份检查、不缓存家电状态，也不保证实际提速。上游扫码请明确 `login -p <state-dir>/auth.json`；不能自动迁移或修复其他目录中的认证文件。POSIX私有目录0700/文件0600，Windows owner-only ACL。
+
+The independent provider now admits additional read-only switch/outlet, night-light, occupancy/motion/contact sensor and TV candidates. No camera, lock, doorbell or cooking-device access; event-only and ambiguous properties remain unknown. Media volume/mute and verified raw enum/boolean observations do not imply physical state or power. The audit reports bounded stage timings and aggregate counts; compare old and new builds on the same host/network/provider and same device sample, without concurrent queries or disclosure of private IDs. Exit 1 can denote a valid partial page, not a transport failure. Explicitly use the upstream login `-p <state-dir>/auth.json`; no credential migration or repair is automated.

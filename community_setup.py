@@ -32,8 +32,11 @@ def settings(executable,state,home,port=9271):
     if not exe.is_absolute() or not exe.is_file() or exe.name.lower() not in {"mijiaapi","mijiaapi.exe"} or not os.access(exe,os.X_OK):
         raise BridgeError("Choose the separately installed upstream executable")
     st=physical(state)
-    verify_private(st,directory=True)
-    verify_private(st/"auth.json")
+    try:
+        verify_private(st,directory=True)
+        verify_private(st/"auth.json")
+    except (PrivateFileError,OSError):
+        raise BridgeError("Owner authorization must be in selected --state-dir/auth.json with private permissions; use upstream login -p explicitly") from None
     if not isinstance(home,str) or not HOME.fullmatch(home):raise BridgeError("Select an exact home ID")
     return {"backend":"community_cloud","experimental_mi_home":True,
             "community_executable":str(exe),"community_state_dir":str(st),"community_home_id":home,
@@ -190,5 +193,5 @@ def main(argv=None):
             out = prepare(a.dir, a.executable, a.state_dir, a.home_id, a.apply,port=a.port)
         print(json.dumps(out,ensure_ascii=False,indent=2));return 0
     except (BridgeError,PrivateFileError,OSError,ValueError,TypeError,AttributeError,KeyError,EOFError,KeyboardInterrupt):
-        print("Setup refused; verify the exact installed provider, private owner authorization and local paths. No login or device action was sent.",file=sys.stderr);return 2
+        print("Setup refused. Verify provider and local paths. Use the upstream login -p <state-dir>/auth.json, private owner directory (0700) and file (0600) on POSIX or owner-only Windows ACL. No login or device action was sent.",file=sys.stderr);return 2
 if __name__=="__main__":sys.exit(main())
