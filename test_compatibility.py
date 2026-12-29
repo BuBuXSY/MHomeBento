@@ -15,8 +15,8 @@ import mcp_client as c
 class CompatibilityTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
-        self.root=Path(self.temp.name);h.init(self.root)
-        self.cfg=json.loads((self.root/"config.json").read_text())
+        self.root=Path(self.temp.name)/"private-config";h.init(self.root)
+        self.cfg=json.loads((self.root/"config.json").read_text(encoding="utf-8"))
         self.cfg["allow_writes"]=True
         self.cfg["devices"] += [{"id":"fan","name":"Fan","room":"Study","kind":"fan","allowed_ops":["power","percentage"]},
             {"id":"climate","name":"AC","room":"Study","kind":"climate","allowed_ops":["cool_temperature"]}]

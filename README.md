@@ -1,12 +1,77 @@
-# 🏠 MHomeBento 0.7.0 · 米家终端 / MCP
+# 🏠 MHomeBento 0.8.0 · 米家终端 / MCP
 
 [English](README.en.md) · [更新记录](CHANGELOG.md) · [安全边界](SECURITY.md)
 
 ![CI](https://github.com/BuBuXSY/MHomeBento/actions/workflows/ci.yml/badge.svg) ![MIT](https://img.shields.io/badge/license-MIT-green) 
 
-**米家专用的轻量终端与 MCP 网关，面向 OpenWrt/Linux。** 像米家 App 一样查看已授权设备、房间、状态和常用控制；同一服务供 Muse/Codex 等 AI 连接。不做万能家庭自动化平台，不添加其他厂商独立协议，不在路由器运行大模型、Docker 或数据库。不是小米官方产品，不代表米家 App 全功能；真实设备仍需验收。
+**米家专用的轻量终端与 MCP 网关，面向 Linux / macOS / OpenWrt / Windows。** 像米家 App 一样查看已授权设备、房间、状态和常用控制；同一服务供 Muse/Codex 等 AI 连接。不做万能家庭自动化平台，不添加其他厂商独立协议，不在路由器运行大模型、Docker 或数据库。不是小米官方产品，不代表米家 App 全功能；真实设备仍需验收。
  
-## ⭐ v0.7 · 米家日常使用与授权状态
+## ⭐ v0.8 · 独立权限、批量控制与跨平台
+
+### 🔐 一客户端一凭证（例如 Muse / Codex）
+
+所有者在本地生成权限配置预览，**不会立即生效或修改正在运行的服务**。指定精确已登记设备、可选控制操作与有效期（1–720小时），生成独立随机 token 文件（不打印 token）和另一份配置。所有权限必须是所有者既有设备白名单的子集；没有 `--allow` 则纯只读。真实运行需由所有者审核、备份、应用预览并重启服务。客户端不能查询或更改其他客户端的凭证。
+
+```sh
+python3 mhomebento.py client-preview --config ./config/config.json --client muse --device living_room_light --device room_temperature --allow living_room_light:power --expires-hours 168 --output ./config/muse-preview.json
+# 按当前已登记设备 ID/allowed_ops 修改示例；写入必须已由所有者启用
+python3 mhomebento.py check --config ./config/muse-preview.json
+```
+
+把 `config/client-muse.token` **仅通过 Muse 安全凭据输入机制**提供给这一客户端；不要发到聊天、提交到 Git 或给其他 AI。应用后它只能看到两个已登记设备，其中客厅灯仅允许开关（温度计只读），无法直接猜 ID 访问其他房间、设备、历史或场景。到期自动拒绝请求；关闭全局 allow_writes 可以保留查询但立即在重启后关闭写入。撤销也采用独立预览：
+
+```sh
+python3 mhomebento.py client-preview --config ./config/config.json --client muse --revoke --output ./config/revoke-preview.json
+```
+
+审核应用并重启后该客户端凭证失效，不影响其他客户端。Token 文件仍保留用于所有者自行安全清理，不会自动删除。配置中的真实家庭数据、预览与凭证只存在私有配置目录，绝不提交 Git。已有客户端引用的设备/操作要先审核相应授权，再移除设备或撤销该操作。
+
+### 🎛️ 米家批量操作
+
+`preview_batch` / `run_batch`：一次最多5台已授权普通灯/风扇，每个设备仅一个动作，必须精确 ID；预览核验全部状态与范围。短期60秒票据绑定发起客户端、固定操作列表、单次消费；其他客户端不能借用。全量预检后逐台复核，任意异常停止，不自动重试或回滚。预览不代表本人确认，保留 Muse 的操作审批。不能用通配符或执行任意服务。
+
+终端同样支持所有者前台确认（JSON 文件示例仅模拟设备）：
+```json
+[{"device_id":"living_room_light","operation":"power","value":true}]
+```
+```sh
+python3 mhome.py batch --actions-file ./actions.json --control-token-file ./config/control.token
+```
+必须在真实终端输入 YES，管道不能自动确认。只读 stdio 桥仍不转发写操作。
+
+### 💻 四个平台统一使用方式
+
+核心、原生 HTTP MCP、终端、服务配置和凭证检查走同一套 Python 3.10+ 代码，不要求 Docker、数据库、Node.js 或大模型。Linux/macOS/OpenWrt 使用 POSIX 权限；Windows 使用本机 Windows PowerShell 与 NTFS DACL 验证，不用 chmod 假装安全。
+
+| 平台 | 安装入口 | 兼容边界 |
+|---|---|---|
+| Linux | `sh install.sh` | 原生 Python；官方 HA/demo 与历史实验后端测试 |
+| macOS | `sh install.sh` | 原生 Python；官方路线及客户端纳入原生 CI |
+| Windows | `powershell` 运行 `.\install.ps1` | 原生 Windows Python 和 ACL 安全目录；官方 HA/demo，旧社区 subprocess 适配不支持 |
+| OpenWrt | `sh doctor.sh` 和 `sh install.sh` | BusyBox shell 验证；实际 CPU 架构、可用空间、Python 模块及 procd 仍须在路由器验收 |
+
+Linux、macOS、OpenWrt：
+```sh
+sh install.sh --prefix "$HOME/.local/mhomebento"
+sh install.sh --prefix "$HOME/.local/mhomebento" --apply
+cd "$HOME/.local/mhomebento"
+python3 mhomebento.py serve --config ./config/config.json
+# 第二个终端：python3 mhome.py menu
+```
+
+Windows（在源码目录、系统安装 Python 3.10+，安装脚本不修改执行策略或防火墙）：
+```powershell
+.\doctor.ps1
+.\install.ps1
+.\install.ps1 -Apply
+cd "$env:LOCALAPPDATA\MHomeBento"
+python -X utf8 mhomebento.py serve --config .\config\config.json
+# 第二个终端：python -X utf8 mhome.py menu
+```
+
+两边默认预览，使用明确的新目录才安装 demo。Windows 配置初始化通过受保护的 DACL 新建私有目录；已有路径 ACL 不符合时拒绝而不是降低权限。Windows NTFS 本地路径，拒绝 UNC、文件重解析点和非受信用户的允许 ACE；凭证验证失败需所有者人工审核。代码升级用 `--code-only` 或 `-CodeOnly` 暂存到新路径，不复制凭证、不重启服务。macOS/Windows 本地测试范围为官方 Xiaomi Home 路径的模拟 REST/SDK、凭证与 CLI；没有实际小米账号或真机联调。OpenWrt 仅验证 BusyBox shell 与相同标准库运行路径，不声称测试了全部 ARM/MIPS 型号。
+
+## v0.7 · 米家日常使用与授权状态
 
 - 🔐 `auth`：核对 MCP 凭证及官方 Xiaomi Home 设备目录是否可读，分别统计已登记且归属验证通过的实体、已绑定身份的实体。不触发扫码/登录/刷新 token，不读取米家账号信息；目录可读不证明云端 OAuth token 或设备当前在线。
 - 🧩 `profile`：已登记设备的厂商、型号、软硬件版本来自 HA 官方集成的设备注册表（数据存在时），结合当前真实状态/能力。未知不猜测型号或功能，不转发序列号、真实 DID 或账号。
@@ -91,7 +156,7 @@ mhome.py 终端 / Muse / Codex 等 MCP 客户端
 
 MCP 已连接不代表所有电器都可用：需要分别确认 **客户端 → MCP 服务 → 米家后端 → 设备能力** 四层。
 
-- 🔌 **连接检查 + stdio 桥**：`mcp_client.py check` 验证 HTTPS、Bearer 权限、旧版 MCP 握手、工具与网关只读角色。可选 `--device` 单独检查真实已登记 ID。支持仅接受 stdio 的本地 POSIX MCP 客户端通过只读桥访问路由器，禁止转发写命令、跳转、登录和原始 RPC。
+- 🔌 **连接检查 + stdio 桥**：`mcp_client.py check` 验证 HTTPS、Bearer 权限、旧版 MCP 握手、工具与网关只读角色。可选 `--device` 单独检查真实已登记 ID。支持仅接受 stdio 的本地 MCP 客户端通过只读桥访问路由器，禁止转发写命令、跳转、登录和原始 RPC。
 - 🧩 **逐设备兼容性**：`get_device_compatibility` 区分状态已报告/不可用/未知、后端限制、检测到的能力、由当前角色允许且当前状态支持的操作；检测能力不等于已授权。
 - ⚠️ **慢设备分批**：一次请求最多 3 个 HA 设备、1 个 LAN 设备、2 个社区云设备（demo 最多 10）；必须跟随 `next_offset`，面板支持实际页大小，不漏标的。单设备仍可能超时，未知/不可用绝不是关闭。
 - 🛑 **MIoT 防重发**：将 python-miio 命令重试设为 0；发现握手仍可能重复，但不自动重发设备读写命令。HA 风速须同时具备明确的速度特性与有效百分比，制冷温度拒绝非法范围。
@@ -102,11 +167,11 @@ MCP 已连接不代表所有电器都可用：需要分别确认 **客户端 →
 | 客户端类型 | 建议接入 | 验收边界 |
 |---|---|---|
 | 支持 Streamable HTTP + 自定义 Bearer 的本地 AI 客户端（Mac/Windows/手机） | 私有 Tailnet HTTPS 地址，read.token | Python MCP SDK 已实测；各产品实际版本、网络、凭据功能需现场验证 |
-| 仅支持 stdio 的 Linux/macOS 本地 MCP 客户端 | 运行下面的 `mcp_client.py stdio` | Python MCP SDK stdio→HTTP 已实测，只读 |
+| 仅支持 stdio 的 Linux/macOS/Windows 本地 MCP 客户端 | 运行下面的 `mcp_client.py stdio` | Python MCP SDK stdio→HTTP 已实测，只读 |
 | Muse 等云端 SaaS | 仅当运行位置能访问该私网且支持同一传输时才可用 | 尚未验证 Muse，不公开家庭接口来解决连通性 |
 | 仅 OAuth 或旧 SSE 的客户端 | 暂不兼容；选择支持现有传输的受信客户端 | 本项目没有实现 OAuth 授权服务器、旧 SSE 或 2026-07-28 新版协议 |
 
-在受信 POSIX 客户端本地保存独立 read.token（文件 0600），不把 token 当成命令参数、不用 control.token；将示例地址替换为已获许可的私有 HTTPS 域名。
+在受信客户端本地保存独立 read.token（POSIX 文件 0600；Windows 检查 DACL），不把 token 当成命令参数、不用 control.token；将示例地址替换为已获许可的私有 HTTPS 域名。
 
 ```sh
 python3 mcp_client.py check --url https://router.example.invalid/mcp --token-file /path/to/read.token
@@ -125,7 +190,7 @@ python3 mcp_client.py check --url https://router.example.invalid/mcp --token-fil
 }
 ```
 
-桥接程序始终只读，不传递预览场景、写操作等请求；拒绝 control.token、非环回明文 HTTP 与跳转。Windows 不使用此 POSIX 文件权限实现的桥，优先使用客户端原生 HTTP 与本机安全凭据功能。连接检查成功仅证明 MCP 路径，不证明所有电器可控制。先查兼容性，再由所有者按实际设备核验、单项授权。
+桥接程序始终只读，不传递预览场景、写操作等请求；拒绝 control.token、非环回明文 HTTP 与跳转。Windows v0.8 通过原生 ACL 支持相同的凭证验证；优先原生 HTTP 或已测试的本地只读桥。连接检查成功仅证明 MCP 路径，不证明所有电器可控制。先查兼容性，再由所有者按实际设备核验、单项授权。
 
 ### 🏡 设备类型与协议兼容矩阵
 
@@ -309,7 +374,7 @@ python3 mcp_client.py check --url https://router.example.invalid/mcp --token-fil
 ## ✅ 测试
 
 `python3 -m unittest -v`（SDK 集成测试需 `mcp` + `httpx`；路由器运行时无这些依赖）。
-100 项 Python 测试通过（Python 3.12，MCP SDK 1.29.0，python-miio 0.5.12），包括真实 MCP SDK 握手、授权、列表、读写回执；CLI init/check/serve 另行通过。HA 对接使用本机模拟 REST 服务，MIoT LAN 用真实库的方法及模拟协议传输测试，没有发出真实 UDP 控制指令。社区云端实际 mijia-mcp 0.1.0 握手和只读工具定义验证通过（未登录、未查询真实账号），模拟上游返回与权限校验通过。实际 OpenWrt、Muse、米家账号授权与电器未联调。
+119 项 Python 测试（含平台条件跳过）（Python 3.12，MCP SDK 1.29.0，python-miio 0.5.12），包括真实 MCP SDK 握手、授权、列表、读写回执；CLI init/check/serve 另行通过。HA 对接使用本机模拟 REST 服务，MIoT LAN 用真实库的方法及模拟协议传输测试，没有发出真实 UDP 控制指令。社区云端实际 mijia-mcp 0.1.0 握手和只读工具定义验证通过（未登录、未查询真实账号），模拟上游返回与权限校验通过。实际 OpenWrt、Muse、米家账号授权与电器未联调。
 
 ## 🗺️ 功能演进路线（目标为米家终端与 MCP，不做通用家居平台）
  
@@ -321,6 +386,7 @@ python3 mcp_client.py check --url https://router.example.invalid/mcp --token-fil
 - 后续 ⚙️ 扩展扫地机分区/吸力、窗帘、空气净化器、加湿器等型号，所有移动部件及设备能力分别做风险与真实验收；仅允许所有者审核过的安全场景、预览、审计与状态核验。
 - 0.6 ✅ 米家终端、官方 Xiaomi Home 实体归属与设备绑定核验、用户在终端手动确认控制；历史实验后端显式开启。
 - 0.7 ✅ 认证目录检查、官方设备型号与固件档案、房间分页回执、按需内存历史和控制记录。
+- 0.8 ✅ 独立限权客户端凭证/有效期、绑定客户端的批量预览、Windows 原生 NTFS 凭证 ACL 与安装脚本，多平台 CI。
 - 后续 🔔 事件订阅、离线提醒、历史记录、设备状态变化、授权撤销与配置备份；自动化默认只读，不让 AI 自行建立持续控制规则。
 - 0.6 📦 OpenWrt 专用包、跨架构 CI、资源限制、非管理员运行、可选 Web 配置向导。官方不开放或涉及隐私/安全的能力（监控视频、门锁等）不承诺替代米家 App。
 

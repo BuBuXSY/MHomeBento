@@ -12,8 +12,8 @@ import mhomebento as h
 class DailyTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
-        self.root=Path(self.temp.name);h.init(self.root)
-        self.cfg=json.loads((self.root/"config.json").read_text())
+        self.root=Path(self.temp.name)/"private-config";h.init(self.root)
+        self.cfg=json.loads((self.root/"config.json").read_text(encoding="utf-8"))
         self.cfg["allow_writes"]=True
         self.g=h.Gateway(self.cfg,self.root)
         self.id="living_room_light"

@@ -15,8 +15,8 @@ from mcp_client import LinkError
 class TerminalTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
-        self.root=Path(self.temp.name);h.init(self.root)
-        self.cfg=json.loads((self.root/"config.json").read_text())
+        self.root=Path(self.temp.name)/"private-config";h.init(self.root)
+        self.cfg=json.loads((self.root/"config.json").read_text(encoding="utf-8"))
         self.cfg["allow_writes"]=True
         self.s=HTTPServer(("127.0.0.1",0),h.Handler);self.host=f"127.0.0.1:{self.s.server_port}"
         self.cfg["allowed_hosts"]=[self.host]
@@ -28,7 +28,7 @@ class TerminalTests(unittest.TestCase):
     def cli(self,*args):
         return subprocess.run([sys.executable,self.script,"--url",self.url,"--token-file",str(self.root/"read.token"),*args],capture_output=True,text=True)
     def test_terminal_real_cli_home_and_rooms(self):
-        r=self.cli("home");self.assertEqual(r.returncode,0,r.stderr);self.assertIn("MHomeBento 0.7.0",r.stdout)
+        r=self.cli("home");self.assertEqual(r.returncode,0,r.stderr);self.assertIn("MHomeBento 0.8.0",r.stdout)
         r=self.cli("rooms");self.assertEqual(r.returncode,0,r.stderr);self.assertIn("客厅",r.stdout)
     def test_terminal_exact_state_and_find(self):
         r=self.cli("--json","devices","--kind","light");self.assertEqual(r.returncode,0,r.stderr)
@@ -69,6 +69,17 @@ class TerminalTests(unittest.TestCase):
         for backend in ("miot_lan","mijia_cloud"):
             with self.subTest(backend=backend),self.assertRaisesRegex(h.Rejected,"experimental_mi_home"):
                 h.Gateway(dict(self.cfg,backend=backend),self.root)
+    def test_manual_batch_demo_preview_and_confirm(self):
+        link=t.ManualControlLink(self.url,self.root/"control.token")
+        actions=[{"device_id":self.id,"operation":"power","value":True}]
+        self.assertEqual(link.batch_once(actions,lambda prompt:False)["status"],"cancelled")
+        self.assertEqual(self.g.backend.states[self.id]["state"],"off")
+        self.assertEqual(link.batch_once(actions,lambda prompt:True)["status"],"all_reported_states_match")
+        self.assertEqual(self.g.backend.states[self.id]["state"],"on")
+    def test_batch_cli_refuses_pipe(self):
+        path=self.root/"actions.json";path.write_text(json.dumps([{"device_id":self.id,"operation":"power","value":True}]),encoding="utf-8")
+        r=self.cli("batch","--actions-file",str(path),"--control-token-file",str(self.root/"control.token"))
+        self.assertNotEqual(r.returncode,0);self.assertEqual(self.g.backend.states[self.id]["state"],"off")
     def test_terminal_control_uncertain_no_retry(self):
         link=t.ManualControlLink(self.url,self.root/"control.token")
         self.g.backend.set=MagicMock(side_effect=h.Rejected("timeout"))

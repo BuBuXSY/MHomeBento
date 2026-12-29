@@ -28,6 +28,7 @@ for line in sys.stdin:
   result={}
  print(json.dumps({"jsonrpc":"2.0","id":r["id"],"result":result}),flush=True)
 """
+@unittest.skipIf(os.name=='nt','Legacy community subprocess and POSIX auth files are not a native Windows support route')
 class Tests(unittest.TestCase):
  def setUp(self):
   self.t=tempfile.TemporaryDirectory();self.addCleanup(self.t.cleanup);p=self.p=Path(self.t.name)

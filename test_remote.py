@@ -13,8 +13,8 @@ from mcp_client import ReadLink,LinkError
 class RemoteContract(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
-        self.root=Path(self.temp.name);h.init(self.root)
-        c=json.loads((self.root/"config.json").read_text());c["allow_writes"]=True
+        self.root=Path(self.temp.name)/"private-config";h.init(self.root)
+        c=json.loads((self.root/"config.json").read_text(encoding="utf-8"));c["allow_writes"]=True
         self.cases=[("lamp_on","light","power",True),("lamp_dim","light","brightness",45),("lamp_kelvin","light","color_temperature",3500),
                     ("fan_on","fan","power",True),("fan_speed","fan","percentage",50),("ac","climate","cool_temperature",24),
                     ("vac_start","vacuum","vacuum_start",True),("vac_pause","vacuum","vacuum_pause",True),("vac_dock","vacuum","vacuum_dock",True)]
@@ -31,7 +31,7 @@ class RemoteContract(unittest.TestCase):
         self.g.backend.set=MagicMock()
         report=ReadLink(self.url,self.control).check("lamp_dim","control")
         self.assertEqual(report["gateway"]["mode"],"control")
-        self.assertEqual(report["advertised_write_tools"],["run_scene","set_device"])
+        self.assertEqual(report["advertised_write_tools"],["preview_batch","run_batch","run_scene","set_device"])
         self.assertIn("brightness",report["device_compatibility"]["currently_verified_operations"])
         self.g.backend.set.assert_not_called()
         with self.assertRaises(LinkError):ReadLink(self.url,self.read).check(expected_role="control")

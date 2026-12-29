@@ -44,3 +44,66 @@ jobs:
           test ! -e "$STAGE/config"
           python "$STAGE/mhomebento.py" check --config "$DEST/config/config.json"
           ! sh install.sh --prefix "$STAGE" --code-only --apply
+  desktop-native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install only official-route test dependencies
+        run: python -m pip install -r requirements-test.txt
+      - name: Native credential, terminal, scoped grant and actual MCP SDK tests
+        run: python -m unittest -v test_platform test_terminal test_scoped test_remote test_compatibility.CompatibilityTests.test_real_sdk_stdio_to_http_bridge
+      - name: macOS install and staged upgrade
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          DEST="$(mktemp -d)/mhomebento"
+          sh install.sh --prefix "$DEST"
+          test ! -e "$DEST"
+          sh install.sh --prefix "$DEST" --apply
+          python "$DEST/mhomebento.py" check --config "$DEST/config/config.json"
+          sh install.sh --prefix "$DEST-next" --code-only --apply
+          test ! -e "$DEST-next/config"
+          python "$DEST-next/mhomebento.py" check --config "$DEST/config/config.json"
+      - name: Windows install and staged upgrade
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dest = Join-Path $env:RUNNER_TEMP ('mhomebento-' + [Guid]::NewGuid().ToString('N'))
+          .\install.ps1 -Prefix $dest
+          if (Test-Path -LiteralPath $dest) { throw 'Preview wrote files' }
+          .\install.ps1 -Prefix $dest -Apply
+          python -X utf8 "$dest\mhomebento.py" check --config "$dest\config\config.json"
+          if ($LASTEXITCODE -ne 0) { throw 'Native check failed' }
+          $stage="$dest-next"
+          .\install.ps1 -Prefix $stage -CodeOnly -Apply
+          if (Test-Path -LiteralPath "$stage\config") { throw 'Code-only copied private config' }
+          python -X utf8 "$stage\mhomebento.py" check --config "$dest\config\config.json"
+          if ($LASTEXITCODE -ne 0) { throw 'Staged version check failed' }
+  busybox-shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: BusyBox ash smoke (OpenWrt shell style, not real router hardware)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y busybox
+          busybox ash -n install.sh
+          busybox ash -n doctor.sh
+          DEST="$(mktemp -d)/mhomebento"
+          busybox ash install.sh --prefix "$DEST"
+          test ! -e "$DEST"
+          busybox ash install.sh --prefix "$DEST" --apply
+          python "$DEST/mhomebento.py" check --config "$DEST/config/config.json"

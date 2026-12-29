@@ -1,8 +1,8 @@
-# 🏠 MHomeBento 0.7.0 · Mi Home Terminal / MCP
+# 🏠 MHomeBento 0.8.0 · Mi Home Terminal / MCP
 
 [简体中文](README.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
 
-MHomeBento is an independent, experimental lightweight **Mi Home terminal and owner-controlled MCP gateway** for OpenWrt and Linux. Mi Home only; not a general smart home platform or official Xiaomi product. Connect an AI client to a home via a private HTTPS endpoint. It does not run an LLM, expose a public home network, or automatically control devices.
+MHomeBento is an independent, experimental lightweight **Mi Home terminal and owner-controlled MCP gateway** for Linux, macOS, OpenWrt and Windows. Mi Home only; not a general smart home platform or official Xiaomi product. Connect an AI client to a home via a private HTTPS endpoint. It does not run an LLM, expose a public home network, or automatically control devices.
 
 | Backend | Runtime and scope |
 |---|---|
@@ -11,7 +11,31 @@ MHomeBento is an independent, experimental lightweight **Mi Home terminal and ow
 | MIoT LAN (legacy experimental, opt-in) | Optional python-miio, compatible local devices only, exact model and reviewed power/property mapping |
 | Community Mi Home cloud (legacy experimental, opt-in) | Python 3.11+ and separately installed mijia-mcp 0.1.0; strictly read-only, owner-authorized upstream only; not an official Xiaomi API |
 
-## ⭐ v0.7: everyday Mi Home workflows
+## ⭐ v0.8: scoped clients, batch actions and four-platform support
+
+An owner may create a new config preview and independent expiring credential for a client (e.g. Muse). Only explicit enrolled device IDs can be read; control operations are a subset of existing owner permissions. A read-only client specifies no `--allow`. The preview changes neither current config nor the running service.
+
+```sh
+python3 mhomebento.py client-preview --config ./config/config.json --client muse --device living_room_light --device room_temperature --allow living_room_light:power --expires-hours 168 --output ./config/muse-preview.json
+python3 mhomebento.py check --config ./config/muse-preview.json
+python3 mhomebento.py client-preview --config ./config/config.json --client muse --revoke --output ./config/revoke-preview.json
+```
+
+Review and apply a compatible preview after backing up the private configuration, then restart manually. No secret is printed. Provide the generated local `client-muse.token` via the client's secure credential facility; never chat or Git. Expiry is enforced on each request and before dispatch; revocation takes effect when the reviewed config is applied and the service restarted. A global write-disable leaves existing scoped read access. Preview tickets are bound to the originating credential.
+
+Batch preview/execution allows 1–5 distinct, exact enrolled ordinary light/fan actions with no wildcard, validates the entire group, revalidates before each action and stops at uncertainty. A single-use 60-second ticket cannot be reused or transferred between clients. Manual terminal batch uses a real TTY confirmation:
+```sh
+python3 mhome.py batch --actions-file ./actions.json --control-token-file ./config/control.token
+```
+The actions JSON is an array such as `[{"device_id":"living_room_light","operation":"power","value":true}]`. Preview is not user consent. The stdio bridge remains read-only.
+
+### Native deployment
+- Linux/macOS/OpenWrt: `sh doctor.sh`, `sh install.sh --prefix /new/dedicated/path`, and explicit `--apply`; use `--code-only` to stage upgrades without config.
+- Windows: native Python 3.10+ and Windows PowerShell; `.\doctor.ps1`, `.\install.ps1` previews, `.\install.ps1 -Apply` creates a new demo-only directory under LocalAppData. No execution-policy, firewall, service, credential copying or package changes. `-CodeOnly` stages new code. Run `python -X utf8 mhomebento.py serve --config .\config\config.json` and `python -X utf8 mhome.py menu` on the installed directory.
+- POSIX secret file modes and Windows NTFS owner/access rules are verified; broad allows and reparse points are refused. New Windows private config directories are created with a protected DACL and existing ACLs are never silently rewritten. Native Windows uses official HA/demo; legacy community cloud adapter is POSIX-only.
+- CI includes Ubuntu, macOS, Windows and BusyBox ash installation smoke. BusyBox smoke is not a real OpenWrt device or all-architecture claim. Physical appliances, Muse runtime and exact router hardware still need owner-authorized acceptance.
+
+## v0.7: everyday Mi Home workflows
 
 ```sh
 python3 mhome.py auth
@@ -59,14 +83,14 @@ Visit `http://127.0.0.1:9271/dashboard` locally, enter the generated read token 
 
 ## 🔌 v0.5: cross-client and device compatibility
 
-Connecting to MCP is not proof that an appliance is reachable or supports every action. Use the optional standard-library POSIX read-only HTTP checker or stdio-to-HTTP adapter:
+Connecting to MCP is not proof that an appliance is reachable or supports every action. Use the optional standard-library read-only HTTP checker or stdio-to-HTTP adapter:
 
 ```sh
 python3 mcp_client.py check --url https://router.example.invalid/mcp --token-file /path/to/read.token
 python3 mcp_client.py check --url https://router.example.invalid/mcp --token-file /path/to/read.token --device living_room_light
 ```
 
-A stdio-only local client may launch `python3 /path/to/mcp_client.py stdio --url https://router.example.invalid/mcp --token-file /path/to/read.token` with absolute paths. The token remains in an owner-only file; only trusted HTTPS or loopback HTTP, no redirects, no control credentials, no arbitrary tool passthrough. Native HTTP clients are preferred on Windows and remain usable on other platforms when they support Streamable HTTP and Bearer authentication. Python SDK verification covers both HTTP and stdio-to-HTTP with a local demo/fake HA; Muse, router architectures and physical appliances remain untested. Cloud clients cannot use the private Tailnet unless their runtime has access; do not publish the household endpoint.
+A stdio-only local client may launch `python3 /path/to/mcp_client.py stdio --url https://router.example.invalid/mcp --token-file /path/to/read.token` with absolute paths. The token remains in an owner-only file; only trusted HTTPS or loopback HTTP, no redirects, no control credentials, no arbitrary tool passthrough. Native HTTP clients are preferred on Windows; v0.8 also validates local credentials using NTFS ACLs, and both modes remain usable on other platforms when they support Streamable HTTP and Bearer authentication. Python SDK verification covers both HTTP and stdio-to-HTTP with a local demo/fake HA; Muse, router architectures and physical appliances remain untested. Cloud clients cannot use the private Tailnet unless their runtime has access; do not publish the household endpoint.
 
 `get_device_compatibility` separates reported/unavailable/unknown state, backend limits, detected capabilities and verified operations under the current credential. Snapshot pages are capped at 10 demo / 3 HA / 1 MIoT LAN / 2 community cloud; always follow next_offset. A timeout is not an off state. MIoT library command retries are disabled (read-only discovery handshakes can still retry); fan speed requires feature evidence and a valid reported percentage.
 

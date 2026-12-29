@@ -31,12 +31,12 @@ fi
 [ ! -e "$prefix" ] && [ ! -L "$prefix" ] || { echo "Refuse existing destination; backup or select a new directory" >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "Python missing. Run doctor.sh first." >&2; exit 1; }
 python3 -c 'import sys,http.server,ssl,urllib.request,secrets,pathlib; assert sys.version_info >= (3,10)' || { echo "Python 3.10+ and required modules needed" >&2; exit 1; }
-for file in mhomebento.py mcp_client.py mhome.py miot_spec.py cloud_bridge.py README.md README.en.md LICENSE CHANGELOG.md SECURITY.md doctor.sh requirements-miot.txt requirements-cloud.txt; do
+for file in mhomebento.py mcp_client.py mhome.py private_files.py miot_spec.py cloud_bridge.py README.md README.en.md LICENSE CHANGELOG.md SECURITY.md doctor.sh doctor.ps1 install.ps1 requirements-miot.txt requirements-cloud.txt; do
     [ -f "$source_dir/$file" ] || { echo "Missing packaged file: $file" >&2; exit 1; }
 done
 umask 077
 mkdir -p -- "$prefix"
-for file in mhomebento.py mcp_client.py mhome.py miot_spec.py cloud_bridge.py README.md README.en.md LICENSE CHANGELOG.md SECURITY.md doctor.sh requirements-miot.txt requirements-cloud.txt; do
+for file in mhomebento.py mcp_client.py mhome.py private_files.py miot_spec.py cloud_bridge.py README.md README.en.md LICENSE CHANGELOG.md SECURITY.md doctor.sh doctor.ps1 install.ps1 requirements-miot.txt requirements-cloud.txt; do
     cp -- "$source_dir/$file" "$prefix/$file"
 done
 mkdir -- "$prefix/examples" "$prefix/web"

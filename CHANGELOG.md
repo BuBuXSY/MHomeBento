@@ -1,5 +1,11 @@
 # 📝 Changelog
 
+## 0.8.0
+- Independent expiring client credentials with exact per-device read and operation scopes, local generate/revoke previews; scene and batch tickets bound to credential.
+- Explicit foreground and MCP batch previews for 1–5 ordinary lights/fans; stop at uncertainty, no replay/automatic retry.
+- Native Windows private directory and file ACL checks, preview-first PowerShell installer and diagnostics. Linux/macOS/OpenWrt continue with POSIX shell.
+- Native macOS/Windows CI and BusyBox ash smoke; real router architectures and appliances not tested.
+
 ## 0.7.0
 - Read-only authentication/directory diagnostics, official HA model/firmware profiles and exact-room paginated overview.
 - Opt-in globally bounded in-memory observation and control result journal, per-device owner approval, no persistent writes or background monitoring.

@@ -1,0 +1,41 @@
+# MHomeBento Windows native installer. Preview by default; never install packages or services.
+[CmdletBinding()]
+param(
+  [string]$Prefix = (Join-Path $env:LOCALAPPDATA 'MHomeBento'),
+  [switch]$Apply,
+  [switch]$CodeOnly
+)
+$ErrorActionPreference='Stop'
+if ($Prefix -notmatch '^[A-Za-z]:[\\/]' -or $Prefix -match '(^|[\\/])\.\.?([\\/]|$)') { throw 'Choose a dedicated absolute local installation path' }
+$Prefix=[IO.Path]::GetFullPath($Prefix)
+if ($Prefix.TrimEnd('\') -eq [IO.Path]::GetPathRoot($Prefix).TrimEnd('\')) { throw 'Refuse filesystem root' }
+Write-Host "MHomeBento installation preview"
+Write-Host "Destination: $Prefix"
+Write-Host "Code only: $CodeOnly"
+Write-Host 'No system package/service/firewall/Tailscale changes.'
+if (-not $Apply) { Write-Host 'Preview only. Rerun with -Apply when ready.'; return }
+if (Test-Path -LiteralPath $Prefix) { throw 'Refuse existing destination' }
+$parent=Split-Path -Parent $Prefix
+if (-not (Test-Path -LiteralPath $parent -PathType Container)) { throw 'Create the parent directory first' }
+$py=(Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+& $py -X utf8 -c 'import sys,http.server,ssl,urllib.request,secrets,pathlib; assert sys.version_info >= (3,10)'
+if ($LASTEXITCODE -ne 0) { throw 'Python 3.10+ and required modules needed' }
+$files=@('mhomebento.py','mhome.py','mcp_client.py','private_files.py','miot_spec.py','cloud_bridge.py','README.md','README.en.md','LICENSE','CHANGELOG.md','SECURITY.md','requirements-miot.txt','requirements-cloud.txt','doctor.ps1')
+foreach ($name in $files) { if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot $name) -PathType Leaf)) { throw "Missing packaged file: $name" } }
+New-Item -ItemType Directory -Path $Prefix -ErrorAction Stop | Out-Null
+foreach ($name in $files) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $Prefix $name) }
+foreach ($name in @('examples','web')) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $Prefix $name) -Recurse }
+$entry=Join-Path $Prefix 'mhomebento.py'
+if ($CodeOnly) {
+  & $py -X utf8 $entry version
+  if ($LASTEXITCODE -ne 0) { throw 'Staged version failed' }
+  Write-Host 'Code staged; no credentials copied and no service switched.'
+  return
+}
+$config=Join-Path $Prefix 'config'
+& $py -X utf8 $entry init --dir $config
+if ($LASTEXITCODE -ne 0) { throw 'Private Windows configuration creation failed; no service started.' }
+& $py -X utf8 $entry check --config (Join-Path $config 'config.json')
+if ($LASTEXITCODE -ne 0) { throw 'Configuration validation failed.' }
+Write-Host 'Installed demo only. Start manually with the following command:'
+Write-Host ('python -X utf8 "{0}" serve --config "{1}"' -f $entry,(Join-Path $config 'config.json'))

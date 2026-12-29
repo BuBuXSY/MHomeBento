@@ -29,7 +29,7 @@ class ReadLink:
         if u.port is not None and not 1<=u.port<=65535:raise LinkError("Invalid endpoint port")
         self.url=url
         try:self.token=secret_file(token_file)
-        except (OSError,Rejected,AttributeError):raise LinkError("Read token needs a regular owner-only file on POSIX; use native HTTP on other systems") from None
+        except (OSError,Rejected,AttributeError):raise LinkError("Read token requires a private owner-only file (POSIX mode or Windows ACL)") from None
         if len(self.token)<32:raise LinkError("Invalid token length")
         self.opener=request.build_opener(request.ProxyHandler({}),NoRedirect())
         self.protocol=VERSIONS[0]
@@ -74,7 +74,7 @@ class ReadLink:
         except (KeyError,IndexError,TypeError,ValueError):raise LinkError("Unexpected MCP tool response") from None
     def check(self,device=None,expected_role="read_only"):
         if expected_role not in {"read_only","control"}:raise LinkError("Invalid expected role")
-        init=self.rpc("initialize",{"protocolVersion":VERSIONS[0],"capabilities":{},"clientInfo":{"name":"MHomeBento-read-link","version":"0.7.0"}})
+        init=self.rpc("initialize",{"protocolVersion":VERSIONS[0],"capabilities":{},"clientInfo":{"name":"MHomeBento-read-link","version":"0.8.0"}})
         if init.get("protocolVersion") not in VERSIONS or init.get("serverInfo",{}).get("name")!="MHomeBento":
             raise LinkError("Endpoint is not a compatible MHomeBento gateway")
         self.protocol=init["protocolVersion"]
@@ -86,11 +86,11 @@ class ReadLink:
         if "get_gateway_info" not in self.available or "get_device_compatibility" not in self.available:
             raise LinkError("Gateway version lacks required compatibility tools")
         info=self.decode_tool(self.remote_tool("get_gateway_info"))
-        write_tools={t.get("name") for t in all_tools if isinstance(t,dict) and isinstance(t.get("name"),str) and t.get("name") in {"set_device","run_scene"}}
+        write_tools={t.get("name") for t in all_tools if isinstance(t,dict) and isinstance(t.get("name"),str) and t.get("name") in {"set_device","run_scene","preview_batch","run_batch"}}
         if expected_role=="read_only":
             if info.get("mode")!="read_only" or write_tools:raise LinkError("Refusing a control token. Use the separate read token.")
         elif (info.get("mode")!="control" or info.get("scope") not in {"xiaomi_home_only","simulation"}
-              or write_tools!={"set_device","run_scene"}):
+              or not {"set_device","run_scene"}<=write_tools):
             raise LinkError("Control catalog or authorized official/demo scope not available")
         self.info=info
         report={"connection":"verified","protocol":self.protocol,"gateway":info,"read_tools":sorted(self.available),
@@ -112,7 +112,7 @@ class ReadLink:
             if method=="initialize":
                 v=params.get("protocolVersion")
                 result={"protocolVersion":v if v in VERSIONS else self.protocol,
-                        "capabilities":{"tools":{"listChanged":False}},"serverInfo":{"name":"MHomeBento-ReadLink","version":"0.7.0"}}
+                        "capabilities":{"tools":{"listChanged":False}},"serverInfo":{"name":"MHomeBento-ReadLink","version":"0.8.0"}}
             elif method=="ping":result={}
             elif method=="tools/list":result={"tools":list(self.available.values())}
             elif method=="tools/call":
