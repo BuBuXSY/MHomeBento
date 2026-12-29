@@ -22,3 +22,13 @@ Please use GitHub private vulnerability reporting if available. Otherwise open a
 ## Standalone pending authorization
 
 The explicit standalone mode rejects upstream credentials and any configured device, client grant, scene, history or dashboard, creates only a private read token, and exposes status-only MCP tools. Successful transport does not imply a Xiaomi account or device connection. Do not populate a fake account state or reuse proprietary credentials/SDKs. Existing HA, demo and legacy configs retain their original security boundaries.
+
+## v0.10 editions and maintenance
+
+Treat private config as owner data in both editions; never copy it into a container image, source archive, Git repository, cloud log, or assistant chat. The owner must explicitly stop all writers for a cold backup, store snapshots on a private encrypted disk, verify checksums, and restore into a new directory. Neither checksum verification nor gateway readiness proves current Xiaomi authorization or physical control. Restore can revive previously revoked credentials; review grants before startup.
+
+The container edition publishes the gateway only on the host loopback; its in-container listener is an explicitly separate entry point. Use a private, authenticated TLS route for remote clients and a verified HTTPS HA backend where applicable; never mount the Docker socket or expose a public Funnel. Container start/upgrade and source archive installation are manual operations.
+
+The foreground status watcher uses an authenticated read-role local MCP client, never control calls or remote destinations. It deliberately distinguishes unavailable state from off and emits a silent initial baseline. Owner-selected JSONL may contain device identifiers and categorical state changes; do not publish or forward it without review.
+
+The optional native MIoT enrollment helper is a community local protocol experiment, not an official Xiaomi account interface. It accepts only owner-supplied exact RFC1918 addresses, model/spec mappings, and separate private device tokens, and writes a new read-only configuration preview only on explicit apply. Never automate discovery, extract account/session credentials, or enable broad write authority; owner review and ordinary per-device control approvals remain necessary. A successful read of one local device does not verify the rest of the household.

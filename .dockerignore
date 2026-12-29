@@ -1,0 +1,14 @@
+# Explicit deny-by-default build context. Never include local config/tokens or
+# unrelated repository contents, even if new files are added later.
+**
+!Dockerfile
+!.dockerignore
+!mhomebento.py
+!mcp_client.py
+!mhome.py
+!private_files.py
+!container_runtime.py
+!web/
+!web/index.html
+!web/style.css
+!web/app.js

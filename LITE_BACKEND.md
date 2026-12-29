@@ -6,19 +6,16 @@
 
 ## 📊 实验记录（2026-12-29）
 
-使用同一 HA Container 2026.12.4 linux/amd64 官方镜像与 Xiaomi Home v0.5.0，
-[真实 GitHub Actions A/B](https://github.com/BuBuXSY/MHomeBento/actions/runs/52526516490)
-在未登录米家、未接入真实设备的阶段：
+使用同一 HA Container 2026.12.4 linux/amd64 官方镜像与 Xiaomi Home v0.5.0。
+两次独立真实 GitHub Actions A/B 均在**未登录米家、未接入真实设备**阶段测量；仅测试容器就绪和官方首次授权界面。
 
-| 指标 | 默认 | Lite |
-|---|---:|---:|
-| 5次采样内存中位 (MiB) | 397.5 | 317.3 |
-| 启动至 REST/MCP 就绪 (秒) | 20.86 | 17.10 |
-| 已加载组件 | 138 | 116 |
-| CPU 中位 (%) | 0.01 | 0.00 |
+| 运行 | 默认内存中位 (MiB) | Lite (MiB) | 内存节省 | 默认就绪 (s) | Lite (s) |
+|---|---:|---:|---:|---:|---:|
+| [首次 A/B](https://github.com/BuBuXSY/MHomeBento/actions/runs/52526516490) | 397.5 | 317.3 | 20.18% | 20.86 | 17.10 |
+| [v0.9 联合 CI 复测](https://github.com/BuBuXSY/MHomeBento/actions/runs/52551352177) | 402.4 | 314.6 | 21.82% | 22.53 | 15.39 |
 
-内存节省20.18%。相同镜像 Docker 报告 693,403,196 bytes；不是瘦身后的镜像，
-真实家电、区域授权、路由器硬件或 macOS/Windows Docker VM 负载仍待单独实测。
+两次均由 138 个已加载组件降为 116 个；每组 5 次就绪后采样。对外仅概括为「未授权实验阶段内存降低约 20%–22%」；不要混用两次测量的基线。
+相同镜像报告 693,403,196 bytes，**不是**镜像瘦身。真实家电、区域授权、路由器硬件或 macOS/Windows Docker VM 总负载仍待单独实测。
 
 ## 1️⃣ 选择后台主机
 

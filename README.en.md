@@ -1,6 +1,6 @@
-# 🏠 MHomeBento 0.9.0 · Mi Home Terminal / MCP
+# 🏠 MHomeBento 0.10.0 · Mi Home Terminal / MCP
 
-[简体中文](README.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Lite Backend](LITE_BACKEND.md)
+[简体中文](README.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Lite Backend](LITE_BACKEND.md) · [🐳 Container edition](CONTAINER.md) · [🛠️ Maintenance](MAINTENANCE.md) · [🔔 Status watch](STATUS_WATCH.md) · [🧪 Native MIoT lab](MIOT_NATIVE.md)
 
 MHomeBento is an independent, experimental lightweight **Mi Home terminal and owner-controlled MCP gateway** for Linux, macOS, OpenWrt and Windows. Mi Home only; not a general smart home platform or official Xiaomi product. Connect an AI client to a home via a private HTTPS endpoint. It does not run an LLM, expose a public home network, or automatically control devices.
 
@@ -13,9 +13,23 @@ MHomeBento is an independent, experimental lightweight **Mi Home terminal and ow
 | MIoT LAN (legacy experimental, opt-in) | Optional python-miio, compatible local devices only, exact model and reviewed power/property mapping |
 | Community Mi Home cloud (legacy experimental, opt-in) | Python 3.11+ and separately installed mijia-mcp 0.1.0; strictly read-only, owner-authorized upstream only; not an official Xiaomi API |
 
-The optional [Lite Backend](LITE_BACKEND.md) reduced median memory from 397.5 to 317.3 MiB (~20%) in the pre-authorization official container experiment. Real appliances and household LAN still require validation.
+Two actual pre-authorization official-container A/B runs of the optional [Lite Backend](LITE_BACKEND.md) reduced median memory by about **20%–22%**. Both original measurements and run links are in the guide. Real appliances and household LAN still require validation.
 
-## ⭐ v0.9: independent runtime first
+## 📦 Choose an edition
+
+| | 🪶 Native (no container required) | 🐳 Container |
+|---|---|---|
+| Runtime | Python 3.10+ on Linux, macOS, Windows, OpenWrt | Docker / Compose running Linux containers |
+| Initial setup | Preview then explicit new private configuration directory | Preview then private configuration separate from image |
+| Real Mi Home | Existing official HA integration; optional native MIoT lab for supported lights/fans | Reachable, verified official HA HTTPS backend |
+| Standalone mode | MCP diagnostics only, official account authorization pending | Same diagnostic-only contract |
+| Upgrade | Stage code separately, validate old configuration, manual cutover | Pin image/version, back up private config, validate, manual cutover |
+
+The CI artifact `mhomebento-two-source-editions` contains versioned native and container-source ZIPs plus `SHA256SUMS`. The container-source ZIP is buildable source, not a published registry image. Build the reviewed version locally and retain the previous image and configuration. Run `python3 package_editions.py --out /absolute/new/directory` from the reviewed repository to reproduce both source archives and checksums; private config and tokens are not included.
+
+Prefer native on constrained routers; use the container edition on a suitable Docker host. Neither bundles or silently installs HA. Official Mi Home account authorization takes place in the genuine HA instance. Optional native [MIoT LAN enrollment](MIOT_NATIVE.md) uses community python-miio with an owner-supplied exact device token, for supported local lights/fans only; no HA needed for this experimental route. A container cannot treat the host's loopback address as its own; see the [container guide](CONTAINER.md).
+
+## ⭐ v0.10: two editions, independent runtime first
 
 Target: permitted official Mi Home account authorization → MHomeBento → private Tailscale HTTPS → Muse/Codex. HA is an optional compatibility backend, not a runtime requirement. **Standalone mode has no real Xiaomi account connection yet.** It exposes two diagnostic tools only, never creates demo devices or a control credential, and rejects all appliance operations. An unavailable device directory is unknown, not an empty real house.
 
