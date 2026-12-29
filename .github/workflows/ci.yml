@@ -44,6 +44,11 @@ jobs:
           test ! -e "$STAGE/config"
           python "$STAGE/mhomebento.py" check --config "$DEST/config/config.json"
           ! sh install.sh --prefix "$STAGE" --code-only --apply
+          sh install.sh --prefix "$DEST-independent" --standalone
+          test ! -e "$DEST-independent"
+          sh install.sh --prefix "$DEST-independent" --standalone --apply
+          test ! -e "$DEST-independent/config/control.token"
+          python "$DEST-independent/mhomebento.py" check --config "$DEST-independent/config/config.json"
   desktop-native:
     strategy:
       fail-fast: false
@@ -60,7 +65,7 @@ jobs:
       - name: Install only official-route test dependencies
         run: python -m pip install -r requirements-test.txt
       - name: Native credential, terminal, scoped grant and actual MCP SDK tests
-        run: python -m unittest -v test_platform test_terminal test_scoped test_remote test_compatibility.CompatibilityTests.test_real_sdk_stdio_to_http_bridge
+        run: python -m unittest -v test_platform test_terminal test_scoped test_remote test_standalone test_compatibility.CompatibilityTests.test_real_sdk_stdio_to_http_bridge
       - name: macOS install and staged upgrade
         if: runner.os == 'macOS'
         shell: bash
@@ -73,6 +78,9 @@ jobs:
           sh install.sh --prefix "$DEST-next" --code-only --apply
           test ! -e "$DEST-next/config"
           python "$DEST-next/mhomebento.py" check --config "$DEST/config/config.json"
+          sh install.sh --prefix "$DEST-independent" --standalone --apply
+          test ! -e "$DEST-independent/config/control.token"
+          python "$DEST-independent/mhomebento.py" check --config "$DEST-independent/config/config.json"
       - name: Windows install and staged upgrade
         if: runner.os == 'Windows'
         shell: pwsh
@@ -89,6 +97,13 @@ jobs:
           if (Test-Path -LiteralPath "$stage\config") { throw 'Code-only copied private config' }
           python -X utf8 "$stage\mhomebento.py" check --config "$dest\config\config.json"
           if ($LASTEXITCODE -ne 0) { throw 'Staged version check failed' }
+          $independent="$dest-independent"
+          .\install.ps1 -Prefix $independent -Standalone
+          if (Test-Path -LiteralPath $independent) { throw 'Preview wrote files' }
+          .\install.ps1 -Prefix $independent -Standalone -Apply
+          if (Test-Path -LiteralPath "$independent\config\control.token") { throw 'Unexpected control credential' }
+          python -X utf8 "$independent\mhomebento.py" check --config "$independent\config\config.json"
+          if ($LASTEXITCODE -ne 0) { throw 'Standalone runtime check failed' }
   busybox-shell:
     runs-on: ubuntu-latest
     steps:
@@ -107,3 +122,6 @@ jobs:
           test ! -e "$DEST"
           busybox ash install.sh --prefix "$DEST" --apply
           python "$DEST/mhomebento.py" check --config "$DEST/config/config.json"
+          busybox ash install.sh --prefix "$DEST-independent" --standalone --apply
+          test ! -e "$DEST-independent/config/control.token"
+          python "$DEST-independent/mhomebento.py" check --config "$DEST-independent/config/config.json"

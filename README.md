@@ -1,4 +1,4 @@
-# 🏠 MHomeBento 0.8.0 · 米家终端 / MCP
+# 🏠 MHomeBento 0.9.0 · 米家终端 / MCP
 
 [English](README.en.md) · [更新记录](CHANGELOG.md) · [安全边界](SECURITY.md)
 
@@ -6,7 +6,49 @@
 
 **米家专用的轻量终端与 MCP 网关，面向 Linux / macOS / OpenWrt / Windows。** 像米家 App 一样查看已授权设备、房间、状态和常用控制；同一服务供 Muse/Codex 等 AI 连接。不做万能家庭自动化平台，不添加其他厂商独立协议，不在路由器运行大模型、Docker 或数据库。不是小米官方产品，不代表米家 App 全功能；真实设备仍需验收。
  
-## ⭐ v0.8 · 独立权限、批量控制与跨平台
+## ⭐ v0.9 · 独立运行优先（真实米家授权待开放）
+
+目标：`已获许可的米家官方授权 → MHomeBento → Tailscale 私网 HTTPS → Muse / Codex`。HA 不是核心运行依赖，只是目前支持真实米家设备的可选兼容路线。
+
+| 模式 | 是否要求 HA | 实际设备读写 |
+|---|---|---|
+| `standalone` | 否 | 尚未接入官方账号；仅 MCP 连通性及授权状态诊断 |
+| `demo` | 否 | 仅模拟数据 |
+| `ha` | 是，可位于另一台主机 | 官方 Xiaomi Home 集成已授权并登记的支持设备 |
+
+**独立模式不是完成账号授权的米家客户端**：不用 HA 或其他平台即可启动、验证 MCP HTTP/stdio 链接，但不生成模拟设备、不生成控制 token、不宣称已连接米家，并且仅公布 `get_gateway_info` 与 `get_connection_status`。无官方授权时设备列表、控制、场景全部拒绝，不能将未知设备目录当作零台设备。
+
+Linux / macOS / OpenWrt（预览后明确应用）：
+```sh
+sh install.sh --standalone
+sh install.sh --standalone --apply
+cd "$HOME/.local/mhomebento"
+python3 mhomebento.py serve --config ./config/config.json
+# 第二个终端，在同一目录：
+python3 mhome.py auth
+python3 mcp_client.py check --url http://127.0.0.1:9271/mcp --token-file ./config/read.token
+```
+
+Windows（原生 PowerShell + Python 3.10+）：
+```powershell
+.\install.ps1 -Standalone
+.\install.ps1 -Standalone -Apply
+cd "$env:LOCALAPPDATA\MHomeBento"
+python -X utf8 mhomebento.py serve --config .\config\config.json
+# 第二个终端：
+python -X utf8 mhome.py auth
+```
+
+亦可用源码目录 `python3 mhomebento.py init --mode standalone --dir ./config` 新建私有配置。与旧安装一样，现有目录不会覆盖；使用新路径或旧版已有的 code-only 升级流程。安装不会自动启服务、开端口、改 Tailnet、安装 HA 或请求米家账号。对于真机部署，用 MCP checker 的 `--require-real-directory` 额外确认有官方目录及至少一个已验证登记实体；独立待授权、模拟、旧实验后端都返回失败。连通不等于实际授权或物理控制。
+
+### 🔑 独立官方授权的当前边界
+
+- [Xiaomi Home 集成许可证](https://github.com/XiaoMi/ha_xiaomi_home/blob/main/LICENSE.md)：该集成及相关云接口的许可针对 HA 使用。不拆出其账号授权 SDK、不复用 client ID。
+- [小米 IoT 控制应用文档](https://iot.mi.com/new/doc/accesses/direct-access/other-platform-access/application-access)：普通控制应用针对开发者自己接入平台的产品，不提供对任意账号下全屋设备的通用第三方权限。
+- [Miloco 官方项目许可证](https://github.com/XiaoMi/xiaomi-miloco/blob/main/LICENSE.md)：个人非商业使用与独立软件二次开发的授权范围不同；不直接嵌入其 SDK/接口或模拟其客户端身份。
+- 截至 2026-12-29 尚未确认可供第三方独立客户端、面向普通米家账号全屋设备的官方受许可接口。需要小米确认授权范围、应用注册/登录、令牌撤销、设备目录、读写权限及适用地区后，才新增真实的独立后端。暂不使用私有扫码协议、社区逆向云接口来冒充官方。
+
+## v0.8 · 独立权限、批量控制与跨平台
 
 ### 🔐 一客户端一凭证（例如 Muse / Codex）
 

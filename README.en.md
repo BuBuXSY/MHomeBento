@@ -1,4 +1,4 @@
-# 🏠 MHomeBento 0.8.0 · Mi Home Terminal / MCP
+# 🏠 MHomeBento 0.9.0 · Mi Home Terminal / MCP
 
 [简体中文](README.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
 
@@ -6,12 +6,38 @@ MHomeBento is an independent, experimental lightweight **Mi Home terminal and ow
 
 | Backend | Runtime and scope |
 |---|---|
+| Standalone | No HA; authenticated MCP runtime with status tools only; real account authorization pending |
 | Demo | Python 3.10+ standard library; simulated devices, safe to try |
 | Home Assistant | Official Xiaomi Home integration and HA REST; reviewed enrollment, ordinary light/fan/cooling and robot vacuum controls |
 | MIoT LAN (legacy experimental, opt-in) | Optional python-miio, compatible local devices only, exact model and reviewed power/property mapping |
 | Community Mi Home cloud (legacy experimental, opt-in) | Python 3.11+ and separately installed mijia-mcp 0.1.0; strictly read-only, owner-authorized upstream only; not an official Xiaomi API |
 
-## ⭐ v0.8: scoped clients, batch actions and four-platform support
+## ⭐ v0.9: independent runtime first
+
+Target: permitted official Mi Home account authorization → MHomeBento → private Tailscale HTTPS → Muse/Codex. HA is an optional compatibility backend, not a runtime requirement. **Standalone mode has no real Xiaomi account connection yet.** It exposes two diagnostic tools only, never creates demo devices or a control credential, and rejects all appliance operations. An unavailable device directory is unknown, not an empty real house.
+
+```sh
+# Linux / macOS / OpenWrt
+sh install.sh --standalone
+sh install.sh --standalone --apply
+cd "$HOME/.local/mhomebento"
+python3 mhomebento.py serve --config ./config/config.json
+# Second terminal: python3 mhome.py auth
+```
+```powershell
+# Native Windows PowerShell
+.\install.ps1 -Standalone
+.\install.ps1 -Standalone -Apply
+cd "$env:LOCALAPPDATA\MHomeBento"
+python -X utf8 mhomebento.py serve --config .\config\config.json
+# Second terminal: python -X utf8 mhome.py auth
+```
+
+Or initialize a new private directory with `python3 mhomebento.py init --mode standalone --dir ./config`. Existing installations are never overwritten. No packages, HA, service, firewall, network or Xiaomi account changes. Use the MCP checker's `--require-real-directory` for a stricter readiness check: it rejects standalone pending, demo and legacy backends; only a reachable official HA directory with verified enrolled entities passes. It does not verify physical control.
+
+As of 2026-12-29, Xiaomi's [application access documentation](https://iot.mi.com/new/doc/accesses/direct-access/other-platform-access/application-access) restricts ordinary developers to products they integrated. The [HA integration license](https://github.com/XiaoMi/ha_xiaomi_home/blob/main/LICENSE.md) limits reuse of the supplied integration and cloud interface to HA use; [Miloco's license](https://github.com/XiaoMi/xiaomi-miloco/blob/main/LICENSE.md) does not grant general third-party application development rights. A supported, permitted general household API/authorization must be confirmed with Xiaomi before adding a real standalone backend. No private login emulation, borrowed client IDs or copied SDK.
+
+## v0.8: scoped clients, batch actions and four-platform support
 
 An owner may create a new config preview and independent expiring credential for a client (e.g. Muse). Only explicit enrolled device IDs can be read; control operations are a subset of existing owner permissions. A read-only client specifies no `--allow`. The preview changes neither current config nor the running service.
 
