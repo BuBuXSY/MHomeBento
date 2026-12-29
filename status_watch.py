@@ -104,7 +104,19 @@ def health(link, *, require_real=False):
             state = 'directory_unavailable'
         else:
             raise LinkError('Invalid official directory status')
-    elif backend in {'miot_lan', 'mijia_cloud'} and scope == 'experimental_mi_home':
+    elif backend == 'miot_lan' and scope == 'experimental_mi_home':
+        if type(info.get('devices')) is not int or info['devices'] < 0 or status.get('directory_status') != 'experimental_not_checked':
+            raise LinkError('Invalid local enrollment status')
+        state = 'local_enrollment_ready' if info['devices'] else 'no_local_enrollment'
+    elif backend == 'community_cloud' and scope == 'experimental_mi_home':
+        if status.get('directory_status') == 'community_accessible':
+            count, total = status.get('enrolled_verified'), status.get('enrolled_total')
+            if type(count) is not int or type(total) is not int or not 0 <= count <= total or total != info.get('devices'):
+                raise LinkError('Invalid community directory counts')
+            state = 'community_directory_ready' if count else 'no_verified_community_devices'
+        elif status.get('directory_status') == 'unavailable':state='directory_unavailable'
+        else:raise LinkError('Invalid community directory status')
+    elif backend == 'mijia_cloud' and scope == 'experimental_mi_home':
         state = 'experimental_not_monitored'
     else:
         raise LinkError('Unknown gateway scope')
@@ -132,9 +144,11 @@ def visible_ids(link):
 def sample(link, selected, all_visible, *, require_real=False):
     """Read only the selected, currently visible device IDs. No raw metadata retained."""
     report = health(link, require_real=require_real)
-    if report['status'] in {'authorization_pending', 'experimental_not_monitored'}:
-        raise WatchError('Watch requires the official HA route or demo; no device access in independent pending/legacy mode.')
-    if not report['ready'] or report['status'] not in {'simulation', 'official_directory_ready'}:
+    if report['status'] == 'authorization_pending':
+        raise WatchError('Standalone authorization pending; no device access.')
+    if report['status'] in {'experimental_not_monitored', 'community_directory_ready', 'no_verified_community_devices'}:
+        raise WatchError('Cloud polling is not enabled; use bounded manual reads.')
+    if not report['ready'] or report['status'] not in {'simulation', 'official_directory_ready', 'local_enrollment_ready'}:
         return report, None, None
     ids = visible_ids(link)
     watch_ids = ids if all_visible else ids.intersection(selected)

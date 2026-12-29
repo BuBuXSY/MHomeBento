@@ -23,7 +23,9 @@ Windows PowerShell 使用 `python -X utf8` 替代 `python3`。状态含义：
 | `official_directory_ready` | 官方 HA 目录可访问且至少一个已登记实体匹配；不是实时 OAuth 或实体物理状态证明。 |
 | `no_verified_devices` | 目录可访问但已核实登记数量为零；不满足真实目录要求。 |
 | `directory_unavailable` | 官方目录不可访问；不报告家电关闭或在线，检查退出非零。 |
-| `experimental_not_monitored` | 旧实验适配器的 MCP 连通可验证，但未核实官方目录，不支持本观察器的设备监控。 |
+| `local_enrollment_ready` | Native MIoT 精确登记存在；仅网关连通，通过读取才核实单设备。可主动选择本地观察。 |
+| `community_directory_ready` | 独立社区云选定目录可访问并有精确匹配登记；非官方授权/物理验证。仅就绪检查，不支持后台自动云轮询。 |
+| `experimental_not_monitored` | 旧社区云适配器仅验证 MCP 连通；不启用观察。 |
 | `connection_or_read_failed` | 本轮完整读取/认证未完成；不会复用过期数据推断设备状态。 |
 
 `ready` 表示所选检查门槛成立（默认网关认证连通性；`--require-real-directory` 为真实官方目录要求），**永远不等于实际可控制家电**。`real_directory_verified` 和 `physical_verification` 分开；后者始终为 false。`--wait-ready` 仅做有界重试（2 秒起、最多 30 秒间隔）；没有自动启动、重启、重装或恢复命令。断电演练建议由所有者在有维护窗口时手动启动/重启部署，再依次检查无容器运行、容器运行与真实目录（若已授权），最后让原生／容器的 `mcp_client.py check --require-real-directory` 完成相同的只读验证。不保证断电后硬件、Docker Desktop、HA 或 Tailscale 自动可用；真实重启需单独测试。

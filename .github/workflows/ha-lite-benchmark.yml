@@ -7,6 +7,13 @@ on:
       - 'lite_backend.py'
       - 'test_lite_backend.py'
       - 'LITE_BACKEND.md'
+      - 'mhomebento.py'
+      - 'mcp_client.py'
+      - 'private_files.py'
+      - 'maintenance.py'
+      - 'install.sh'
+      - 'install.ps1'
+      - 'package_editions.py'
 permissions:
   contents: read
 jobs:

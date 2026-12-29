@@ -104,4 +104,106 @@ class EnrollmentTests(unittest.TestCase):
         with self.assertRaises(e.EnrollmentError):e.create_preview(self.root,self.entry(),'miot-sym.json',apply=True)
         self.assertFalse((self.base/'nonexistent').exists())
 
+
+def property_row(i,name,format_,unit=None,access=("read",)):
+    r={"iid":i,"type":"urn:miot-spec-v2:property:"+name+":00000001:fixture:1","format":format_,"access":list(access)}
+    if unit is not None:r["unit"]=unit
+    return r
+
+def service(i,name,*properties):
+    return {"iid":i,"type":"urn:miot-spec-v2:service:"+name+":00000001:fixture:1","properties":list(properties)}
+
+SENSOR_URN="urn:miot-spec-v2:device:temperature-humidity-sensor:0000A001:test-sensor1:1"
+SENSOR_SPEC={"type":SENSOR_URN,"services":[
+    service(2,"environment",property_row(1001,"temperature","float","celsius"),property_row(1002,"relative-humidity","uint8","percentage"),
+            property_row(3,"unknown-string","string"),property_row(4,"pm2.5-density","uint16","unknown")),
+    service(3,"battery",property_row(1,"battery-level","uint8","percentage")),
+    service(4,"camera",property_row(1,"camera-video-info","string"))]}
+PURIFIER_SPEC={"type":"urn:miot-spec-v2:device:air-purifier:0000A001:test-purifier1:1","services":[
+    service(2,"air-purifier",property_row(1,"on","bool")),
+    service(3,"environment",property_row(1,"pm2.5-density","uint16","μg/m3")),
+    service(4,"filter",property_row(1,"filter-life-level","uint8","percentage"))]}
+HUMIDIFIER_SPEC={"type":"urn:miot-spec-v2:device:humidifier:0000A001:test-hum1:1","services":[
+    service(2,"humidifier",property_row(1,"on","bool")),
+    service(3,"environment",property_row(1,"relative-humidity","uint8","percentage"))]}
+
+class ExtendedTests(unittest.TestCase):
+    setUp=EnrollmentTests.setUp
+    entry=EnrollmentTests.entry
+    def ext(self,spec,model):
+        return self.entry(spec=spec,model=model)
+    def test_extended_preview_append_gateway_and_probe(self):
+        from miot_lan_extended import MiotLanExtended
+        entry=self.ext(SENSOR_SPEC,"test.sensor.sensor1")
+        self.assertEqual(entry["kind"],"sensor")
+        self.assertIsNone(entry["power_property"])
+        self.assertEqual(set(entry["miot_read_properties"]),{"temperature","humidity","battery_level"})
+        e.create_preview(self.root,entry,"miot-sensor.json",apply=True)
+        purifier=self.entry("purifier","10.0.0.2","other.token",PURIFIER_SPEC,"test.airpurifier.purifier1")
+        e.create_preview(self.root,purifier,"miot-two-ext.json",base="miot-sensor.json",apply=True)
+        self.assertEqual(len(json.loads((self.root/"miot-two-ext.json").read_bytes())["devices"]),2)
+        fake=ModuleType("miio.miot_device")
+        obj=MagicMock();fake.MiotDevice=MagicMock(return_value=obj)
+        obj.info.return_value=SimpleNamespace(model="test.sensor.sensor1")
+        obj.get_property_by.side_effect=[[{"code":0,"value":21.5}],[{"code":0,"value":60}],[{"code":0,"value":98}]]
+        with patch.dict(sys.modules,{"miio.miot_device":fake}):
+            cfg=json.loads((self.root/"miot-sensor.json").read_bytes())
+            gateway=Gateway(cfg,self.root)
+            self.assertFalse(gateway.write_enabled)
+            self.assertNotIn("set_device",{t["name"] for t in gateway.tools("read")})
+            d=gateway.devices["lamp"]
+            r=gateway.read_device(d)
+            self.assertEqual(r["state"],"21.5")
+            self.assertEqual(r["attributes"],{"temperature":21.5,"humidity":60,"battery_level":98,"unit_of_measurement":"°C"})
+            self.assertEqual(r["verified_miot_ranges"],{})
+            with self.assertRaises(e.Rejected):gateway.backend.set(d,"power",True)
+            obj.set_property_by.assert_not_called()
+
+    def test_extended_appliance_power_and_unknown_are_distinct(self):
+        from miot_lan_extended import MiotLanExtended
+        for spec,model,kind,metric,v in [(PURIFIER_SPEC,"test.airpurifier.purifier1","air_purifier","pm25",18),
+                                         (HUMIDIFIER_SPEC,"test.humidifier.hum1","humidifier","humidity",44)]:
+            with self.subTest(kind=kind):
+                d=dict(self.ext(spec,model),device_token_file=str(self.root/"lamp.token"))
+                self.assertEqual(d["kind"],kind)
+                self.assertEqual(d["allowed_ops"],[])
+                fake=ModuleType("miio.miot_device");obj=MagicMock();fake.MiotDevice=MagicMock(return_value=obj)
+                obj.info.return_value=SimpleNamespace(model=model)
+                obj.get_property_by.side_effect=[[{"code":0,"value":False}],[{"code":0,"value":v}],RuntimeError()]
+                with patch.dict(sys.modules,{"miio.miot_device":fake}):
+                    adapter=MiotLanExtended([d]);r=adapter.read(d)
+                    self.assertEqual(r["state"],"off");self.assertEqual(r["attributes"][metric],v)
+                    obj.get_property_by.side_effect=[[{"code":0,"value":None}]]
+                    with self.assertRaises(e.Rejected):adapter.read(d)
+                    obj.set_property_by.assert_not_called()
+
+    def test_extended_spec_ambiguity_permissions_and_bad_metrics(self):
+        from miot_lan_extended import validate_extended
+        dup=copy.deepcopy(SENSOR_SPEC)
+        dup["services"][0]["properties"].append(property_row(9,"temperature","float","celsius"))
+        with self.assertRaises(e.Rejected):self.ext(dup,"test.sensor.sensor1")
+        bad=copy.deepcopy(SENSOR_SPEC)
+        bad["type"]=bad["type"].replace("temperature-humidity-sensor","camera")
+        with self.assertRaises(e.EnrollmentError):self.ext(bad,"test.sensor.sensor1")
+        d=self.ext(SENSOR_SPEC,"test.sensor.sensor1");d["allowed_ops"]=["power"]
+        with self.assertRaises(e.Rejected):validate_extended(d)
+        d=self.ext(SENSOR_SPEC,"test.sensor.sensor1")
+        d["miot_read_properties"]["temperature"]["service"]="camera"
+        with self.assertRaises(e.Rejected):validate_extended(d)
+
+    def test_sensor_nonfinite_mismatch_missing_never_off(self):
+        from miot_lan_extended import MiotLanExtended
+        d=dict(self.ext(SENSOR_SPEC,"test.sensor.sensor1"),device_token_file=str(self.root/"lamp.token"))
+        fake=ModuleType("miio.miot_device");obj=MagicMock();fake.MiotDevice=MagicMock(return_value=obj)
+        obj.info.return_value=SimpleNamespace(model=d["model"])
+        obj.get_property_by.side_effect=[[{"code":0,"value":float("nan")}],[{"code":0,"value":True}],[{"code":0,"value":101}]]
+        with patch.dict(sys.modules,{"miio.miot_device":fake}):
+            adapter=MiotLanExtended([d])
+            with self.assertRaises(e.Rejected):adapter.read(d)
+            obj.info.return_value=SimpleNamespace(model="unknown")
+            before=obj.get_property_by.call_count
+            with self.assertRaises(e.Rejected):adapter.read(d)
+            self.assertEqual(obj.get_property_by.call_count,before)
+            obj.set_property_by.assert_not_called()
+
 if __name__=='__main__':unittest.main()

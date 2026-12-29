@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opt-in community MIoT LAN enrollment for owner-approved, exact light/fan targets.
+"""Opt-in community MIoT LAN enrollment for owner-approved, exact local devices.
 
 Preview is offline except the explicitly selected public specification fetch.
 No account login, device discovery, token extraction, or appliance writes.
@@ -14,6 +14,7 @@ from pathlib import Path
 
 from mhomebento import MiotLan, ID_RE, clean_text, integer, secret_file, Rejected
 from miot_spec import URN, MAX_SPEC, fetch, inspect_spec, name
+from miot_lan_extended import (MiotLanExtended, READ_TYPES, SENSOR_TYPES, model_urn_matches, runtime_kind, read_mapping_candidates, validate_extended)
 from private_files import verify_private, PrivateFileError, write_private_new
 
 TOKEN_NAME = re.compile(r"[a-zA-Z0-9_-]{1,100}\.token")
@@ -99,15 +100,11 @@ def map_spec(spec, model):
         raise EnrollmentError("Invalid device specification")
     fields = urn.split(":")
     kind, slug = fields[3], fields[5]
-    if kind not in OPS:
-        raise EnrollmentError("Only ordinary light and fan models are supported")
-    parts = model.split(".")
-    slugs = {model.replace(".", "-")}
-    if len(parts) == 3 and parts[1] == kind:
-        slugs.add(parts[0] + "-" + parts[2])
-    if slug not in slugs:
+    if kind not in OPS and kind not in READ_TYPES:
+        raise EnrollmentError("Only ordinary light/fan and supported read-only environmental devices are allowed")
+    if not model_urn_matches(model,urn):
         raise EnrollmentError("Exact model and specification model ID do not match")
-    r = inspect_spec(spec)
+    r = inspect_spec(spec,extended_read=kind in READ_TYPES)
     rows = r["properties"]
     pairs = [(p["siid"], p["piid"]) for p in rows]
     if len(pairs) != len(set(pairs)):
@@ -115,9 +112,17 @@ def map_spec(spec, model):
     if any(not isinstance(s, dict) for s in spec["services"]):
         raise EnrollmentError("Invalid specification services")
     service_ids = [s.get("iid") for s in spec["services"]]
-    if any(not integer(s, 1, 255) for s in service_ids) or len(service_ids) != len(set(service_ids)):
+    if any(not integer(s, 1, 65535 if kind in READ_TYPES else 255) for s in service_ids) or len(service_ids) != len(set(service_ids)):
         raise EnrollmentError("Ambiguous or invalid specification services")
     power = [p for p in rows if p["service"] == kind and p["property"] == "on"]
+    if kind in READ_TYPES:
+        props=read_mapping_candidates(rows,kind)
+        if kind in SENSOR_TYPES:
+            if not props:raise EnrollmentError("No supported numeric environmental sensor metric")
+            return runtime_kind(kind), None, {}, props
+        if len(power)!=1 or power[0]["format"]!="bool":
+            raise EnrollmentError("No unique supported read-only boolean power mapping")
+        return runtime_kind(kind), [power[0]["siid"],power[0]["piid"]], {}, props
     if len(power) != 1 or not r["power_mapping_candidate"]:
         raise EnrollmentError("No unique supported read/write boolean power mapping")
     # Optional mappings must be unique; incompatible unit/range is omitted, never guessed.
@@ -126,7 +131,7 @@ def map_spec(spec, model):
         candidates = [p for p in rows if p["service"] == kind and p["property"] == optional[op]]
         if len(candidates) > 1:
             raise EnrollmentError("Ambiguous optional-property mapping")
-    return kind, r["power_mapping_candidate"]["power_property"], r["miot_properties_candidates"]
+    return kind, r["power_mapping_candidate"]["power_property"], r["miot_properties_candidates"], None
 
 
 def make_entry(root, ident, label, room, ip, model, filename, spec):
@@ -136,12 +141,16 @@ def make_entry(root, ident, label, room, ip, model, filename, spec):
         raise EnrollmentError("Use a short nonempty device name and room")
     ip = checked_ip(ip)
     token_path(root, filename)
-    kind, power, props = map_spec(spec, model)
-    return {
+    kind, power, props, metrics = map_spec(spec, model)
+    entry = {
         "id": ident, "name": label, "room": room, "kind": kind, "ip": ip,
         "model": model, "device_token_file": filename,
         "power_property": power, "miot_properties": props, "allowed_ops": [],
     }
+    if metrics is not None:
+        entry.update(spec_urn=spec["type"],miot_read_properties=metrics)
+        validate_extended(entry)
+    return entry
 
 
 def initial_config():
@@ -164,15 +173,21 @@ def validate_previous(root, basename):
         raise EnrollmentError("Enrollment preview is malformed or full")
     ids, ips, files = set(), set(), set()
     for d in devices:
-        if not isinstance(d, dict) or set(d) != {
-            "id", "name", "room", "kind", "ip", "model", "device_token_file",
-            "power_property", "miot_properties", "allowed_ops"
-        } or d["allowed_ops"] != [] or not isinstance(d["kind"], str) or d["kind"] not in OPS:
+        base_keys={"id", "name", "room", "kind", "ip", "model", "device_token_file",
+                   "power_property", "miot_properties", "allowed_ops"}
+        extended=isinstance(d,dict) and "miot_read_properties" in d
+        if not isinstance(d, dict) or set(d) != (base_keys | {"spec_urn","miot_read_properties"} if extended else base_keys) or d["allowed_ops"] != [] or not isinstance(d["kind"], str) or (not extended and d["kind"] not in OPS):
             raise EnrollmentError("Previously enrolled device must remain read-only")
         if not isinstance(d["id"], str) or not ID_RE.fullmatch(d["id"]) or not clean_text(d["name"]) or not clean_text(d["room"]) or not isinstance(d["model"], str) or not MODEL.fullmatch(d["model"]):
             raise EnrollmentError("Invalid previous enrollment identity")
         ip = checked_ip(d["ip"])
         token_path(root, d["device_token_file"])
+        if d["id"] in ids or ip in ips or d["device_token_file"] in files:
+            raise EnrollmentError("Duplicate previous enrollment")
+        ids.add(d["id"]); ips.add(ip); files.add(d["device_token_file"])
+        if extended:
+            validate_extended(d)
+            continue
         pair = d["power_property"]
         if not isinstance(pair, list) or len(pair) != 2 or not all(integer(i, 1, 255) for i in pair):
             raise EnrollmentError("Invalid previous power mapping")
@@ -192,9 +207,6 @@ def validate_previous(root, basename):
             if pp in used:
                 raise EnrollmentError("Aliased previous mappings")
             used.add(pp)
-        if d["id"] in ids or ip in ips or d["device_token_file"] in files:
-            raise EnrollmentError("Duplicate previous enrollment")
-        ids.add(d["id"]); ips.add(ip); files.add(d["device_token_file"])
     return cfg
 
 
@@ -221,6 +233,7 @@ def create_preview(root, entry, output, base=None, apply=False):
             "output": output, "backend": "miot_lan", "enrolled": len(cfg["devices"]),
             "kind": entry["kind"], "power_mapping": entry["power_property"],
             "optional_mappings": sorted(entry["miot_properties"]),
+            "read_only_metrics": sorted(entry.get("miot_read_properties",{})),
             "allow_writes": False, "requires_owner_review": True,
             "physical_verification": False, "official_cloud_authorization": False}
 
@@ -229,10 +242,12 @@ def probe(root, entry, confirmed=False):
     if not confirmed:
         raise EnrollmentError("Read-only network probe requires explicit owner confirmation")
     d = dict(entry, device_token_file=str(root / entry["device_token_file"]))
-    adapter = MiotLan([d])
+    adapter = MiotLanExtended([d])
     r = adapter.read(d)  # exact model info + get_property only
     return {"operation": "read_only_probe", "model_match": True,
-            "power_state": r["state"], "verified_optional_ranges": sorted(r["verified_miot_ranges"]),
+            "reported_state": r["state"], "power_state": r["state"] if d["power_property"] is not None else None,
+            "verified_read_metrics": sorted(set(r["attributes"]) & set(d.get("miot_read_properties",{}))),
+            "verified_optional_ranges": sorted(r["verified_miot_ranges"]),
             "writes_sent": False, "official_cloud_authorization": False,
             "note": "Reported device state, not independent physical verification."}
 

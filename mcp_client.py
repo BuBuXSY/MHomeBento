@@ -96,9 +96,9 @@ class ReadLink:
         write_tools={t.get("name") for t in all_tools if isinstance(t,dict) and isinstance(t.get("name"),str) and t.get("name") in {"set_device","run_scene","preview_batch","run_batch"}}
         if expected_role=="read_only":
             if info.get("mode")!="read_only" or write_tools:raise LinkError("Refusing a control token. Use the separate read token.")
-        elif (info.get("mode")!="control" or info.get("scope") not in {"xiaomi_home_only","simulation"}
+        elif (info.get("mode")!="control" or not (info.get("scope") in {"xiaomi_home_only","simulation"} or (info.get("scope")=="experimental_mi_home" and info.get("backend")=="miot_lan"))
               or not {"set_device","run_scene"}<=write_tools):
-            raise LinkError("Control catalog or authorized official/demo scope not available")
+            raise LinkError("Control catalog or authorized supported local/official/demo scope not available")
         self.info=info
         report={"connection":"verified","protocol":self.protocol,"gateway":info,"read_tools":sorted(self.available),
                 "advertised_write_tools":sorted(write_tools),"expected_role":expected_role,"device_checked":False,

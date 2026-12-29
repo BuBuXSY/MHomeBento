@@ -1,0 +1,139 @@
+# 🏠 Independent community Mi Home provider (experimental, read-only)
+
+This optional, no-Home-Assistant mode uses the separately installed community program
+[Do1e/mijia-api](https://github.com/Do1e/mijia-api), pinned to
+[mijiaAPI 5.0.0](https://pypi.org/project/mijiaAPI/5.0.0/).
+Its upstream license is GPL-3.0-or-later. MHomeBento does not bundle, import,
+redistribute or modify that program or its SDK; it calls four documented MCP tools
+through a fixed local stdio process. This is not Xiaomi's official third-party
+authorization API, and personal use/noncommercial use is not a guarantee of
+permission, compatibility or account safety. Review upstream terms before choosing
+this experimental path.
+
+## 🔐 Authentication and configuration
+
+Install the upstream provider separately in a dedicated virtual environment on
+your own device. The upstream package's own instructions explain QR sign-in:
+[documentation](https://mijia-api.do1e.com/) / [repository README](https://github.com/Do1e/mijia-api/blob/main/README.md).
+
+From a private owner terminal, using the independently installed version:
+
+```sh
+python3 -m venv ~/.local/mijia-provider
+~/.local/mijia-provider/bin/pip install 'mijiaAPI[mcp]==5.0.0'
+umask 077
+mkdir -m 700 ~/.config/mhomebento-community
+~/.local/mijia-provider/bin/mijiaAPI login -p ~/.config/mhomebento-community/auth.json
+chmod 600 ~/.config/mhomebento-community/auth.json
+```
+
+Run the login command yourself only; MHomeBento will not initiate authentication,
+retrieve QR codes, collect your Xiaomi password, or parse credentials. If auth
+expires, reauthenticate locally via the provider's own command. The upstream
+provider performs its own credential refresh when called; the gateway cannot
+guarantee the upstream account protocol, settings or services remain available.
+On Windows use the virtual environment's `Scripts\mijiaAPI.exe` and an
+owner-only local NTFS directory/ACL. Never use a public network share.
+
+### 📲 MHomeBento owner setup / 本机扫码后配置
+
+After upstream QR login, install the optional local MCP client dependency in the Python environment used by MHomeBento. The upstream provider remains in a **separate** virtual environment.
+
+```sh
+python3 -m pip install -r requirements-community.txt
+EXE="$HOME/.local/mijia-provider/bin/mijiaAPI"
+STATE="$(cd "$HOME/.config/mhomebento-community" && pwd -P)"
+DEST="$(cd "$HOME" && pwd -P)/mhomebento-community-gateway"
+# Owner explicitly authorizes this private home-catalog read:
+python3 community_setup.py homes --executable "$EXE" --state-dir "$STATE" --confirm-owner
+# Replace the placeholder with the selected exact home ID. Neither command logs in or reads devices:
+python3 community_setup.py prepare --dir "$DEST" --executable "$EXE" --state-dir "$STATE" --home-id OWNER_SELECTED_HOME_ID
+python3 community_setup.py prepare --dir "$DEST" --executable "$EXE" --state-dir "$STATE" --home-id OWNER_SELECTED_HOME_ID --apply
+python3 mhomebento.py check --config "$DEST/config.json"
+# Owner-only read; saves exact supported candidates to a new private file:
+python3 mhomebento.py discover --config "$DEST/config.json" --output "$DEST/directory.json"
+# Review directory locally, select exact community_did values (or explicitly all supported in this selected home):
+python3 mhomebento.py import-preview --config "$DEST/config.json" --directory "$DEST/directory.json" --output "$DEST/enrolled.json" --all
+python3 mhomebento.py check --config "$DEST/enrolled.json"
+python3 mhomebento.py serve --config "$DEST/enrolled.json"
+# In a second terminal:
+python3 mhome.py --token-file "$DEST/read.token" menu
+python3 mhome.py --token-file "$DEST/read.token" overview --limit 5
+```
+
+使用者在自己的终端运行上游 QR 登录、列出家庭，选定一个准确家庭 ID；后续仅查询支持类别的设备并生成私有登记预览。原配置与运行服务不会被替换。Windows 使用 `python -X utf8` 与本地私有 NTFS 目录，路径应换成绝对路径；不可从网络共享挂载。此流程原生版不需要 HA 或 Docker，容器镜像仍不捆绑第三方 provider。实际账户与家电尚未实测。当上游登录失效时由使用者自行重新登录，MHomeBento 不代办扫码、不截获会话。
+
+The upstream catalog may contain shared devices and MHomeBento must not infer ownership. Review the chosen home's directory privately; do not expose raw device IDs or account records to public logs.
+
+The state directory contains `auth.json`. The gateway checks private filesystem
+permissions and rejects unauthenticated setup instead of starting an interactive
+login. Keep the credential path outside repository, logs, backups shared with
+others, and public endpoints. Use separate per-client MHomeBento tokens; never
+give the provider login session to Muse or another MCP client.
+
+## 🧰 Supported and unsupported
+
+The provider contract exposes exact home-ID catalog filtering, device ID/model/spec
+identity, and exact property names. This bridge discovers only recognized device
+categories, revalidates every read against the selected home and device identity,
+and validates exact spec identity and unambiguous read-capable property descriptors before returning a bounded set of typed state metrics. Because version 5.0.0 omits unit metadata, numeric values without verified units/ranges are not exposed; ambiguous or unavailable status is reported as unknown. Missing or failed properties
+are not a device state confirmation; unfamiliar devices are omitted rather than
+classified by a guess. Raw provider data and auth error text are not forwarded.
+
+| Capability | Bridge behavior |
+| --- | --- |
+| Home-scoped supported-device catalog and rooms | Read-only, owner chooses exact home ID |
+| Device model/type | Exact MIoT spec identity |
+| Power state and selected benign numeric metrics | On explicitly recognized types and supported properties |
+| Scenes, arbitrary actions, speaker commands and login | Not forwarded |
+| Device controls | Disabled, even with a control token |
+| Locks, cameras and other unknown categories | Not enrolled |
+| Xiaomi official independent authorization | Not claimed |
+
+**Why no remote writes?** Version 5.0.0's `list_devices(home_id)` combines owned
+and shared devices without proving ownership. Its specification summary flattens
+property names and does not identify the original service by type. The setter also
+returns a descriptive success string even when an upstream gateway merely accepts
+a command without verifying the physical result. Thus a write cannot yet meet
+the exact-owned-device, unique-service, verified-result requirement. This bridge
+never calls the setter, even if a remote client requests it.
+
+## 🧪 Verification
+
+`python -m unittest test_community_backend -v` exercises synthetic catalogs,
+duplicate identities, exact read verification, failed/offline states, payload
+decoding and denial of auth, scene and write tools. The independently installed 5.0.0 wheel was also started in a disposable empty owner directory: actual stdio initialize/list_tools succeeded with 14 tool schemas, no login tool called, and no auth.json created. These tests do not represent live Xiaomi account or appliance validation. Provider compatibility must be
+retested when updating the pin; optional community integrations must fail closed
+rather than auto-upgrade or silently switch provider.
+
+## 🔬 Exact-property cloud control research (not production MCP)
+
+An independently licensed GPL-compatible [one-shot research worker](experiments/community-power-worker/README.md) is kept under experiments. It tests the documented raw DID/SIID/PIID property API with exact owner UID/home/model checks, shared-device refusal, a unique public light/fan power mapping, zero-retry transport, no redirect resend, exact response and fresh readback. It requires a separate explicit interactive owner pilot; never expose it as an MCP tool or run a real pilot without reviewing the actual appliance and accepting that an uncertain result is not success. The worker is excluded from source release packages and Docker images. No household account or appliance was involved in the offline tests.
+
+
+## 📊 覆盖率与正式版验收 / Coverage & release gate
+
+On the owner's own authenticated terminal, after selecting the exact home:
+
+```sh
+python3 community_setup.py coverage --executable "$EXE" --state-dir "$STATE" --home-id OWNER_SELECTED_HOME_ID --confirm-owner
+python3 mhome.py --token-file "$DEST/read.token" --json audit --offset 0 --limit 5
+```
+
+The first report accounts for every returned provider row, including unsupported
+categories, missing/invalid identities, unknown homes and different-home rows.
+Duplicate identities in the selected home fail closed. It uses one directory
+query only, with no property query or control action. The output is aggregate
+counts and known categories only; no raw identifiers, credentials, addresses,
+device names or unrelated household details. The provider's returned directory
+may itself be incomplete: compare the selected-home count with the real app.
+
+The second report checks at most five enrolled entries per page via the same
+read-only MCP path as an AI client. It distinguishes reported/unavailable/unknown/query
+failure, detected capabilities and token-permitted capabilities. A cloud readback
+does not verify any cloud write; unsupported or unverified devices are not
+represented as controllable. Keep reports local unless deliberately sharing them.
+Follow `next_offset` until the selected room/home is covered. Review any nonzero
+exit or missing row, then check actual app parity. Neither command can attest to
+a physical change or mark 1.0.0 ready.
+

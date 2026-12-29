@@ -14,10 +14,11 @@ ROOT = Path(__file__).resolve().parent
 COMMON = (
     "mhomebento.py", "mhome.py", "mcp_client.py", "private_files.py",
     "miot_spec.py", "cloud_bridge.py", "lite_backend.py", "maintenance.py",
-    "status_watch.py", "container_backend.py", "container_runtime.py", "miot_enrollment.py",
+    "status_watch.py", "container_backend.py", "container_runtime.py", "miot_enrollment.py", "miot_lan_extended.py",
+    "community_backend.py", "community_setup.py", "native_grant.py", "COMMUNITY_CLOUD.md",
     "LITE_BACKEND.md", "MAINTENANCE.md", "STATUS_WATCH.md", "CONTAINER.md", "MIOT_NATIVE.md",
     "README.md", "README.en.md", "SECURITY.md", "CHANGELOG.md", "LICENSE",
-    "requirements-miot.txt", "requirements-cloud.txt",
+    "requirements-miot.txt", "requirements-cloud.txt", "requirements-community.txt",
     "examples/ha.json", "examples/mhomebento.procd", "examples/mijia-cloud.json",
     "examples/mijia-readonly.toml", "examples/miot-lan.json", "examples/muse-code.json",
     "examples/scenes.json", "web/app.js", "web/index.html", "web/style.css",
