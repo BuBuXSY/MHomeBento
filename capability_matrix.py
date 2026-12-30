@@ -185,6 +185,37 @@ def receipt_counts(diagnostics,kind):
     result["total"]=sum(result.values())
     return result
 
+def receipt_reconciliation(diagnostics, reasons, field_reasons):
+    """Reconcile counted diagnostics, not the universe of possible fields.
+
+    A provider error without a secondary reason is different from a
+    classified reason with no exact field attribution (legacy/general reads).
+    Never assign the latter to a channel by inference.
+    """
+    channel=receipt_counts(diagnostics,"channel")
+    prop=receipt_counts(diagnostics,"property")
+    metadata={k:diagnostics.get(k,0) for k in (
+        "missing_or_ambiguous_property","unverified_numeric_metadata",
+        "unverified_enum_metadata","unverified_appliance_metadata")}
+    metadata["total"]=sum(metadata.values())
+    by_scope={"channel":Counter(),"property":Counter(),"unattributed":Counter(reasons)}
+    for f,counts in field_reasons.items():
+        scope="channel" if f.startswith("switch_channel:") else "property"
+        by_scope[scope].update(counts)
+        by_scope["unattributed"].subtract(counts)
+    require(all(v>=0 for v in by_scope["unattributed"].values()))
+    errors=channel["provider_error"]+prop["provider_error"]
+    classified=sum(reasons.values())
+    require(classified<=errors)
+    total=sum(diagnostics.values())
+    require(total==channel["total"]+prop["total"]+metadata["total"])
+    return {"counted_diagnostics_total":total,"channel_receipts_total":channel["total"],
+            "property_receipts_total":prop["total"],"metadata_exclusions":metadata,
+            "provider_errors_total":errors,"provider_errors_with_reason":classified,
+            "provider_errors_without_reason":errors-classified,
+            "provider_reasons_by_scope":{k:dict(sorted((r,n) for r,n in v.items() if n))
+                                         for k,v in by_scope.items()}}
+
 def aggregate(pages, config=None, coverage=None):
     require(isinstance(pages, list) and 1 <= len(pages) <= MAX_PAGES)
     if len(pages) == 1 and isinstance(pages[0], dict) and pages[0].get("status") == "awaiting_authorization":
@@ -291,6 +322,7 @@ def aggregate(pages, config=None, coverage=None):
     groups = []
     all_counts = Counter()
     all_reasons = Counter();all_diagnostics=Counter();all_read_reasons=Counter()
+    all_field_reasons=defaultdict(Counter)
     for (kind,category,model), members in sorted(rows_by_group.items(),key=lambda x: tuple(k or "" for k in x[0])):
         count = len(members)
         statuses = Counter(r[0] for r in members)
@@ -308,7 +340,9 @@ def aggregate(pages, config=None, coverage=None):
             for f,v in fields.items():
                 all_fields.add(f);field_outcomes[f][v["status"]]+=1
                 if "detail" in v:field_details[f][v["detail"]]+=1
-                if "provider_reason" in v:field_reasons[f][v["provider_reason"]]+=1
+                if "provider_reason" in v:
+                    field_reasons[f][v["provider_reason"]]+=1
+                    all_field_reasons[f][v["provider_reason"]]+=1
             if obs is not None:
                 all_fields.update(obs[0] | obs[1] | obs[2])
         props = {}
@@ -348,6 +382,7 @@ def aggregate(pages, config=None, coverage=None):
                        "provider_failure_reason_attribution_counts":split,
                        "channel_receipt_counts":receipt_counts(diagnosed,"channel"),
                        "property_receipt_counts":receipt_counts(diagnosed,"property"),
+                       "receipt_reconciliation":receipt_reconciliation(diagnosed,diagnosed_reasons,field_reasons),
                        "read_reason_counts":dict(sorted(read_reasons.items()))})
     audited = len(seen_ids)
     complete = audited == total and seen_offsets == set(range(total))
@@ -363,6 +398,7 @@ def aggregate(pages, config=None, coverage=None):
             "diagnostic_counts":dict(sorted(all_diagnostics.items())),
             "channel_receipt_counts":receipt_counts(all_diagnostics,"channel"),
             "property_receipt_counts":receipt_counts(all_diagnostics,"property"),
+            "receipt_reconciliation":receipt_reconciliation(all_diagnostics,all_reasons,all_field_reasons),
             "read_reason_counts":dict(sorted(all_read_reasons.items())),
             "provider_failure_reason_attribution_counts":{
                 k:sum(g["provider_failure_reason_attribution_counts"][k] for g in groups)
