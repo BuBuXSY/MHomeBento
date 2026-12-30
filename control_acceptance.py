@@ -387,7 +387,7 @@ def main():
     p.add_argument("--control-token-file", type=Path, required=True)
     p.add_argument("--device", required=True, help="exact enrolled ordinary light/fan ID")
     p.add_argument("--operation", choices=["power", *SETTINGS], default="power")
-    p.add_argument("--target", required=True, help="power: on/off; other operations: integer % or K")
+    p.add_argument("--target", required=True, help="power: on/off; other operations: integer percent or K")
     p.add_argument("--apply", action="store_true", help="One action only with owner terminal confirmation; default preview")
     p.add_argument("--demo", action="store_true", help="Explicitly select a simulation-only gateway (never a real appliance)")
     a = p.parse_args()

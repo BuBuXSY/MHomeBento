@@ -66,6 +66,15 @@ class PilotTests(unittest.TestCase):
         self.assertNotIn(self.control.read_text().strip(), p.stdout)
         self.gateway.backend.set.assert_not_called()
 
+    def test_actual_cli_help_formats_numeric_target_without_credentials(self):
+        proc = subprocess.run([sys.executable, str(Path(pilot.__file__).resolve()), "--help"],
+                              capture_output=True, encoding="utf-8", timeout=15,
+                              env=dict(os.environ, PYTHONUTF8="1"))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("integer percent or K", proc.stdout)
+        self.assertIn("--operation", proc.stdout)
+        self.gateway.backend.set.assert_not_called()
+
     def test_noninteractive_apply_refused_and_wrong_modes(self):
         self.assertEqual(self.cli("--apply").returncode, 2)
         for kwargs in ({"demo": False}, {"token": self.read}, {"device": "room_temperature"}):
