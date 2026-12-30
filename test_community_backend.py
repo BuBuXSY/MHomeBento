@@ -26,6 +26,23 @@ class CommunityTests(unittest.TestCase):
         p.home = HOME
         p._lock = threading.RLock()
         p.call = Mock(side_effect=reply)
+        p._private = Mock()
+        # Keep step-validation unit tests independent from transport. Actual
+        # stdio lifecycle and exact call sequencing are tested separately.
+        def drive(d):
+            steps=p._read_steps(d)
+            result=None
+            try:
+                while True:
+                    try:
+                        name,args=steps.send(result)
+                    except StopIteration as done:
+                        return done.value
+                    p._validate_call(name,args)
+                    result=p.call(name,args)
+            finally:
+                steps.close()
+        p._read_transaction=drive
         return p
 
     def test_catalog_exact_home_and_supported_category(self):
@@ -157,6 +174,81 @@ class CommunityTests(unittest.TestCase):
         p=self.provider([[LIGHT]])
         self.assertNotIn("_online",p.discover()[0])
         p.call.assert_called_once_with("list_devices",{"home_id":HOME})
+
+@unittest.skipIf(os.name == "nt", "POSIX executable fixture; Windows unit tests exercise validation")
+class ReadSessionSmoke(unittest.TestCase):
+    def test_single_process_fresh_enrollment_each_read(self):
+        import importlib.util
+        if importlib.util.find_spec("mcp") is None:
+            self.skipTest("optional MCP SDK unavailable")
+        from private_files import private_directory, write_private_new
+        with tempfile.TemporaryDirectory() as tmp:
+            directory=Path(tmp).resolve()
+            state=directory/"state"
+            private_directory(state)
+            write_private_new(state/"auth.json","synthetic fixture; never read by fixture")
+            exe=directory/"mijiaAPI"
+            exe.write_text(r"""#!/usr/bin/env python3
+import json,sys
+from pathlib import Path
+if "--version" in sys.argv:
+ print("mijiaAPI 5.0.0")
+ sys.exit(0)
+log = Path("events.txt")
+def record(value):
+ with log.open("a") as f: f.write(value+"\n")
+record("start")
+device=DEVICE
+spec=SPEC
+tools={"list_devices":{"home_id":{}},"get_device_spec":{"spec_type":{}},"get_device_properties":{"did":{},"prop_names":{}},"set_device_property":{"did":{}}}
+for line in sys.stdin:
+ msg=json.loads(line)
+ if "id" not in msg: continue
+ method=msg["method"]
+ if method=="initialize":
+  result={"protocolVersion":msg["params"]["protocolVersion"],"capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"5.0.0"}}
+ elif method=="tools/list":
+  result={"tools":[{"name":name,"inputSchema":{"type":"object","properties":props}} for name,props in tools.items()]}
+ elif method=="tools/call":
+  name=msg["params"]["name"]; args=msg["params"]["arguments"];record(name)
+  if name=="list_devices" and args=={"home_id":device["home_id"]}:
+   data=[] if Path("removed").exists() else [device]
+  elif name=="get_device_spec" and args=={"spec_type":device["spec_type"]}: data=spec
+  elif name=="get_device_properties" and args=={"did":device["did"],"prop_names":["on"]}: data={"on":True}
+  else: raise RuntimeError("Unknown fixture tool or target")
+  result={"content":[{"type":"text","text":json.dumps(data)}],"isError":False}
+ else: result={}
+ print(json.dumps({"jsonrpc":"2.0","id":msg["id"],"result":result}),flush=True)
+""".replace("device=DEVICE","device="+repr(LIGHT)).replace("spec=SPEC","spec="+repr(SPEC)),encoding="utf-8")
+            exe.chmod(0o700)
+            provider=MijiaProvider({"allow_writes":False,"community_home_id":HOME,
+                "community_executable":str(exe),"community_state_dir":str(state)},directory)
+            d=candidate_rows([LIGHT],HOME)[0]
+            # Compare the old three-subprocess read sequence against the new
+            # transaction with the actual SDK/stdin transport, not mocks.
+            import time
+            baseline=time.monotonic()
+            provider.call("list_devices",{"home_id":HOME})
+            provider.call("get_device_spec",{"spec_type":d["spec_type"]})
+            provider.call("get_device_properties",{"did":d["community_did"],"prop_names":["on"]})
+            baseline=time.monotonic()-baseline
+            self.assertEqual((state/"events.txt").read_text().splitlines(),
+                ["start","list_devices","start","get_device_spec","start","get_device_properties"])
+            (state/"events.txt").unlink()
+            improved=time.monotonic()
+            self.assertEqual(provider.read(d)["state"],"on")
+            improved=time.monotonic()-improved
+            print(f"Fixture startup comparison: 3 -> 1 subprocess; {baseline:.3f}s -> {improved:.3f}s (synthetic timing only)")
+            self.assertEqual((state/"events.txt").read_text().splitlines(),
+                             ["start","list_devices","get_device_spec","get_device_properties"])
+            # Revocation during a later logical read must re-check directory
+            # and stop without even requesting the spec or any properties.
+            (state/"removed").touch()
+            with self.assertRaises(BridgeError):
+                provider.read(d)
+            self.assertEqual((state/"events.txt").read_text().splitlines(),
+                             ["start","list_devices","get_device_spec","get_device_properties","start","list_devices"])
+            self.assertEqual((state/"auth.json").read_text(),"synthetic fixture; never read by fixture\n")
 
 @unittest.skipUnless(os.environ.get("MHOME_SMOKE_PROVIDER"), "optional installed provider not specified")
 class IndependentProviderSmoke(unittest.TestCase):

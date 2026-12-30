@@ -1,6 +1,6 @@
 # 🏠 MHomeBento 0.11.0 · 米家终端 / MCP
 
-[English](README.en.md) · [更新记录](CHANGELOG.md) · [安全边界](SECURITY.md) · [Lite 精简后台](LITE_BACKEND.md) · [🐳 容器版](CONTAINER.md) · [🛠️ 升级与恢复](MAINTENANCE.md) · [🔔 状态监控](STATUS_WATCH.md) · [🧪 原生 MIoT 实验](MIOT_NATIVE.md) · [🔑 独立社区账号后端](COMMUNITY_CLOUD.md)
+[English](README.en.md) · [更新记录](CHANGELOG.md) · [安全边界](SECURITY.md) · [Lite 精简后台](LITE_BACKEND.md) · [🐳 容器版](CONTAINER.md) · [🛠️ 升级与恢复](MAINTENANCE.md) · [🔔 状态监控](STATUS_WATCH.md) · [🧪 原生 MIoT 实验](MIOT_NATIVE.md) · [🔑 独立社区账号后端](COMMUNITY_CLOUD.md) · [⚙️ 开机自启](STARTUP.md)
 
 ![CI](https://github.com/BuBuXSY/MHomeBento/actions/workflows/ci.yml/badge.svg) ![MIT](https://img.shields.io/badge/license-MIT-green) 
 
@@ -478,3 +478,5 @@ MHomeBento is an experimental, loopback-only MCP home gateway. It runs on Python
 **许可证：** MHomeBento 原创代码采用 MIT；python-miio、社区 mijia-mcp 等另外安装的独立依赖保留各自许可证。
 
 🐾 **联调诊断：** 第二家庭可用向导 `--port 9272` 自动生成本地 Host/Origin；`coverage` 按未支持类别/型号计数，`audit` 输出只读状态原因。详见 [社区云接入](COMMUNITY_CLOUD.md)。
+
+⚙️ [原生自启模板](STARTUP.md)：macOS、Linux、Windows 用户级配置，所有者审阅后手动启用，不提升权限、不自动启动。OpenWrt 保持非特权前台运行。
