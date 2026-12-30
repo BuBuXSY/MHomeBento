@@ -73,6 +73,29 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(report["devices"][0]["provider_timing_ms"],{"session_ms":24,"property_ms":1250})
         self.assertEqual(report["provider_timing_aggregate"]["property_ms"],{"sum_ms":1250,"samples":1})
 
+    def test_batch_audit_values_whitelist_and_timing(self):
+        link=MagicMock();link.info={"mode":"read_only","scope":"experimental_mi_home","backend":"community_cloud","client_id":"owner","devices":2}
+        rows=[{"id":"one","kind":"switch"},{"id":"two","kind":"media_player"}]
+        states=[{"device":rows[0],"state":"measurement","attributes":{"switch_channel_states":{"2:1":True,"3:1":False},"private":"no"},
+                 "read_diagnostics":{"reason":"reported"}},
+                {"device":rows[1],"state":"measurement","attributes":{"volume_percent":35,"muted":False,"playing_state_code":2,"fake_token":"not allowed"}}]
+        data={"total":2,"devices":states,"provider_batch_timing_ms":{"session_ms":25,"directory_ms":1000,"invalid":12}}
+        with unittest.mock.patch.object(t,"read_command",side_effect=[{"devices":rows},data]) as call:
+            r=t.audit(link,limit=2,batch=True,values=True)
+        self.assertEqual(r["counts"]["reported"],2)
+        self.assertEqual(r["devices"][0]["read_observation"]["attributes"],{"switch_channel_states":{"2:1":True,"3:1":False}})
+        self.assertEqual(r["devices"][1]["read_observation"]["attributes"],{"volume_percent":35,"muted":False,"playing_state_code":2})
+        self.assertEqual(r["provider_batch_timing_aggregate"],{"session_ms":{"sum_ms":25,"samples":1},"directory_ms":{"sum_ms":1000,"samples":1}})
+        self.assertEqual(call.call_count,2)
+        self.assertEqual(r["control_commands_sent"],0)
+        self.assertNotIn("fake_token",json.dumps(r))
+        self.assertNotIn("elapsed_ms",r["devices"][0])
+        with unittest.mock.patch.object(t,"read_command",side_effect=[{"devices":rows},dict(data,devices=states[::-1])]):
+            r=t.audit(link,limit=2,batch=True)
+        self.assertEqual(r["counts"]["query_failed"],2)
+        link.info["client_id"]="viewer"
+        with self.assertRaises(LinkError):t.audit(link,batch=True)
+
     def test_audit_standalone_not_a_verified_home(self):
         link=MagicMock()
         link.info={"mode":"read_only","scope":"awaiting_official_authorization","backend":"standalone"}

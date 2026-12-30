@@ -151,6 +151,48 @@ class CommunityTests(unittest.TestCase):
         self.assertEqual(result["state"],"unknown")
         self.assertEqual(p.call.call_count,2)
 
+    def test_multichannel_exact_public_switch_aliases_and_partial(self):
+        row=dict(LIGHT,spec_type="urn:miot-spec-v2:device:switch:0000A003:yoohoo-bln33:1:0000C810")
+        props=[{"name":f"on-{sid}","type":"bool","rw":"rw","method":{"siid":sid,"piid":1}} for sid in (2,3,4)]
+        pub=[{"service":"switch","property":"on","siid":sid,"piid":1,"format":"bool"} for sid in (2,3,4)]
+        flat={"spec_type":row["spec_type"],"properties":props}
+        for reply,state,values in [
+           ({"on-2":True,"on-3":False,"on-4":True},"measurement",{"2:1":True,"3:1":False,"4:1":True}),
+           ({"on-2":True,"on-3":0},"unknown",{"2:1":True,"3:1":None,"4:1":None})]:
+            p=self.provider([[row],flat,reply])
+            with patch("community_backend.public_spec_metadata",return_value=pub):
+                result=p.read(candidate_rows([row],HOME)[0])
+            self.assertEqual(result["state"],state)
+            self.assertEqual(result["attributes"],{"switch_channel_states":values})
+            p.call.assert_called_with("get_device_properties",{"did":row["did"],"prop_names":["on-2","on-3","on-4"]})
+        for invalid in [props[:2], [props[0],dict(props[1],name="on-2"),props[2]],
+                        [props[0],dict(props[1],method={"siid":4,"piid":1}),props[2]],
+                        [props[0],dict(props[1],rw="w"),props[2]]]:
+            p=self.provider([[row],dict(flat,properties=invalid)])
+            with patch("community_backend.public_spec_metadata",return_value=pub):
+                self.assertEqual(p.read(candidate_rows([row],HOME)[0])["state"],"unknown")
+            self.assertEqual(p.call.call_count,2)
+        p=self.provider([[row],flat])
+        with patch("community_backend.public_spec_metadata",return_value=[dict(pub[0],service="fan"),*pub[1:]]):
+            self.assertEqual(p.read(candidate_rows([row],HOME)[0])["state"],"unknown")
+        self.assertEqual(p.call.call_count,2)
+
+    def test_night_light_public_measurements_not_on_off(self):
+        row=dict(LIGHT,spec_type="urn:miot-spec-v2:device:night-light:0000A0AB:yeelink-nl1:1")
+        props=[{"name":"battery-level","type":"uint","rw":"r","method":{"siid":3,"piid":1},"range":[0,100,1]},
+               {"name":"illumination","type":"float","rw":"r","method":{"siid":4,"piid":1},"range":[0,10000,1]}]
+        pub=[{"service":"battery","property":"battery-level","siid":3,"piid":1,"format":"uint8","range":[0,100,1],"unit":"percentage"},
+             {"service":"illumination-sensor","property":"illumination","siid":4,"piid":1,"format":"float","range":[0,10000,1],"unit":"lux"}]
+        p=self.provider([[row],{"spec_type":row["spec_type"],"properties":props},{"battery-level":55,"illumination":7.0}])
+        with patch("community_backend.public_spec_metadata",return_value=pub):out=p.read(candidate_rows([row],HOME)[0])
+        self.assertEqual(out["state"],"measurement");self.assertEqual(out["attributes"],{"battery_level":55,"illumination_lux":7.0})
+        # Even a provider-supplied unit is insufficient for these new fields
+        # if the public tuple or range disagrees.
+        bad=[dict(props[0],unit="percentage",method={"siid":8,"piid":1}),dict(props[1],unit="lux",range=[0,20000,1])]
+        p=self.provider([[row],{"spec_type":row["spec_type"],"properties":bad}])
+        with patch("community_backend.public_spec_metadata",return_value=pub):out=p.read(candidate_rows([row],HOME)[0])
+        self.assertEqual(out["state"],"unknown");self.assertEqual(p.call.call_count,2)
+
     def test_speaker_enum_and_volume_are_measurements_not_power(self):
         row=dict(LIGHT,spec_type="urn:miot-spec-v2:device:speaker:0000A001:test:1")
         enum={"name":"playing-state","type":"uint","rw":"r","method":{"siid":2,"piid":2},"value-list":[{"value":0,"description":"Idle"},{"value":1,"description":"Playing"}]}
@@ -256,9 +298,11 @@ for line in sys.stdin:
  elif method=="tools/call":
   name=msg["params"]["name"]; args=msg["params"]["arguments"];record(name)
   if name=="list_devices" and args=={"home_id":device["home_id"]}:
-   data=[] if Path("removed").exists() else [device]
+   data=[] if Path("removed").exists() else [device] if Path("removed-second").exists() else [device,dict(device,did="lamp_2")]
   elif name=="get_device_spec" and args=={"spec_type":device["spec_type"]}: data=spec
-  elif name=="get_device_properties" and args=={"did":device["did"],"prop_names":["on"]}: data={"on":True}
+  elif name=="get_device_properties" and args.get("did") in {device["did"],"lamp_2"} and args.get("prop_names")==["on"]:
+   data={"on":args["did"]==device["did"]}
+   if Path("revoke-second").exists(): Path("removed-second").touch()
   else: raise RuntimeError("Unknown fixture tool or target")
   result={"content":[{"type":"text","text":json.dumps(data)}],"isError":False}
  else: result={}
@@ -296,6 +340,20 @@ for line in sys.stdin:
                 provider.read(d)
             self.assertEqual((state/"events.txt").read_text().splitlines(),
                              ["start","list_devices","get_device_spec","get_device_properties","start","list_devices"])
+            (state/"removed").unlink()
+            (state/"events.txt").unlink()
+            second=candidate_rows([dict(LIGHT,did="lamp_2")],HOME)[0]
+            page=provider.read_many([d,second])
+            self.assertEqual([x["state"] for x in page["batch_states"]],["on","off"])
+            self.assertIn("session_ms",page["batch_timing_ms"])
+            self.assertEqual((state/"events.txt").read_text().splitlines(),
+                 ["start","list_devices","get_device_spec","get_device_properties","list_devices","get_device_spec","get_device_properties"])
+            (state/"events.txt").unlink()
+            (state/"revoke-second").touch()
+            with self.assertRaises(BridgeError):provider.read_many([d,second])
+            self.assertEqual((state/"events.txt").read_text().splitlines(),
+                 ["start","list_devices","get_device_spec","get_device_properties","list_devices"])
+            with self.assertRaises(BridgeError):provider.read_many([d,d])
             self.assertEqual((state/"auth.json").read_text(),"synthetic fixture; never read by fixture\n")
 
 @unittest.skipUnless(os.environ.get("MHOME_SMOKE_PROVIDER"), "optional installed provider not specified")

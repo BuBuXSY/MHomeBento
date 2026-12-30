@@ -648,11 +648,20 @@ class Gateway:
                 raise Rejected("Invalid snapshot pagination")
             ds=[d for d in self.visible_devices(role) if (room is None or d["room"]==room) and (kind is None or d["kind"]==kind)]
             # Cloud/MIoT operations may take seconds per device; limit read fan-out.
-            effective_limit=min(limit,{"demo":10,"ha":3,"miot_lan":1,"mijia_cloud":2,"community_cloud":1}[self.kind])
+            effective_limit=min(limit,{"demo":10,"ha":3,"miot_lan":1,"mijia_cloud":2,"community_cloud":2 if role=="read" else 1}[self.kind])
             page=ds[offset:offset+effective_limit]
             if self.kind=="ha":
                 data=self.backend.snapshot(page) if page else {}
                 for d in page:self.observe(d,data[d["id"]])
+            elif self.kind=="community_cloud" and len(page)>1:
+                from cloud_bridge import BridgeError
+                try:
+                    batch=self.backend.read_many(page)
+                    data={d["id"]:self.observe(d,state) for d,state in zip(page,batch["batch_states"],strict=True)}
+                    batch_timing=batch.get("batch_timing_ms",{})
+                except BridgeError:
+                    data={d["id"]:{"state":"unavailable","attributes":{},"read_diagnostics":{"reason":"unavailable_or_query_failed","counts":{}}} for d in page}
+                    batch_timing={}
             else:
                 data={}
                 # Only 10 devices max; individual LAN reads can be slower.
@@ -663,7 +672,8 @@ class Gateway:
                     "total":len(ds),"next_offset":offset+len(page) if page and offset+len(page)<len(ds) else None,
                     "page_size":effective_limit,
                     "page_status":page_status(list(data.values())),
-                    "source":"reported device state, not independent physical verification"}
+                    "source":"reported device state, not independent physical verification",
+                    **({"provider_batch_timing_ms":batch_timing,"batch_size":len(page)} if self.kind=="community_cloud" and len(page)>1 else {})}
         if name=="find_devices":
             if set(args)-{"room","name","kind"} or any(not isinstance(v,str) or len(v)>120 for v in args.values()):
                 raise Rejected("Invalid filter")
@@ -715,6 +725,9 @@ class Gateway:
                 "note":"Capability/state evidence only, not an action or guarantee. Never treat an unavailable or unknown device as off."}
         if self.kind=="community_cloud":
             report["read_diagnostics"]=observed.get("read_diagnostics",{"reason":"unavailable_or_query_failed","counts":{}})
+            # Values are already available through authenticated exact-device
+            # get_device_state; expose the same observation, not a second read.
+            report["read_observation"]={"state":observed.get("state","unavailable"),"attributes":observed.get("attributes",{})}
         return report
 
     def check_value(self,d,op,v):

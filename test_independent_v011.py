@@ -35,6 +35,34 @@ class IndependentTests(unittest.TestCase):
             self.assertEqual(compatibility["currently_verified_operations"],{})
             self.assertNotIn("set_device",{t["name"] for t in g.tools("read")})
             p.set.assert_not_called()
+    def test_owner_read_snapshot_batches_two_and_scoped_stays_one(self):
+        from datetime import datetime,timezone,timedelta
+        d2=dict(self.row,id="community_lamp2",community_did="lamp2")
+        d3=dict(self.row,id="community_lamp3",community_did="lamp3")
+        write_private_new(self.root/"client-viewer.token","x"*40)
+        config=dict(self.cfg,devices=[self.row,d2,d3],clients=[{"id":"viewer","token_file":"client-viewer.token",
+            "expires_at":(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat(),"devices":{self.row["id"]:[],d2["id"]:[]}}])
+        with patch.object(c,"MijiaProvider") as provider:
+            p=provider.return_value;p.read.return_value={"state":"off","attributes":{}}
+            p.read_many.return_value={"batch_states":[{"state":"on","attributes":{}},{"state":"off","attributes":{}}],
+                "batch_timing_ms":{"session_ms":40,"directory_ms":25}}
+            g=h.Gateway(config,self.root)
+            result=g.tool("get_home_snapshot",{"limit":5},"read")
+            self.assertEqual([x["device"]["id"] for x in result["devices"]],[self.row["id"],d2["id"]])
+            self.assertEqual(result["next_offset"],2)
+            self.assertEqual(result["provider_batch_timing_ms"]["session_ms"],40)
+            p.read_many.assert_called_once()
+            self.assertEqual([d["id"] for d in p.read_many.call_args.args[0]],[self.row["id"],d2["id"]])
+            scoped=g.tool("get_home_snapshot",{"limit":5},"client:viewer")
+            self.assertEqual(len(scoped["devices"]),1);self.assertEqual(scoped["total"],2)
+            self.assertNotIn("provider_batch_timing_ms",scoped)
+            p.read_many.assert_called_once()
+            p.read_many.side_effect=c.BridgeError("failed")
+            result=g.tool("get_home_snapshot",{"limit":2},"read")
+            self.assertEqual(result["page_status"],{"reported":0,"unavailable":2,"unknown":0})
+            self.assertEqual(result["provider_batch_timing_ms"],{})
+            p.set.assert_not_called()
+
     def test_read_only_cloud_grant_refused(self):
         with self.assertRaises(h.Rejected):
             h.Gateway(dict(self.cfg,allow_writes=True,control_token_file="control.token"),self.root)
