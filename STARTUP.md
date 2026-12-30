@@ -124,3 +124,8 @@ python3 mcp_client.py --url http://127.0.0.1:9271/mcp \
 `verified` / write tools 空列表表示网关鉴权/MCP 协议通过，不证明所有家电均可读取。需要真正的米家授权和设备回执，使用 [COMMUNITY_CLOUD.md](COMMUNITY_CLOUD.md) 中的只读 audit。若要在 Tailscale 内远程读取，仍按此前验证的同端口 SSH 转发或单独由所有者设计 HTTPS 路径；本工具不启动 Tailscale、不更改网络、不添加远程 Host/Origin，也不承诺 NAS/手机/所有客户端开机前都可访问。
 
 Cloud test coverage: plist/XML serializations parsed, generated systemd user-unit syntax checked in an isolated runtime directory, guarded demo loopback MCP tested with read-only and rejected control credentials; native launchd/task registration, real machine reboot, Tailscale and actual appliances were **not** activated. 用户先测试单户和双户实际登录后启动，再考虑 unattended 部署。
+
+
+### 安全重启 / Safe restart
+
+前台 `serve` 和受保护 `run` 均使用独占数字 loopback 监听。不要把“已发送停止信号”当作“进程已退出”；对自己启动的隔离网关等待该子进程退出，确认旧进程不再运行，新进程通过只读鉴权检查后再继续。端口仍占用时保留失败，检查原所有者，不自动关闭其他服务或绕过监听限制。Windows 连接尚未释放时可能需要等待。Neither command automatically kills another process or changes the configured port.

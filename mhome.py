@@ -81,6 +81,9 @@ def read_command(link,command,args):
 
 
 TIMING_FIELDS={"session_ms","directory_ms","spec_ms","property_ms","local_validation_ms","total_ms"}
+DIAGNOSTIC_COUNTS={"missing_or_ambiguous_property","unverified_numeric_metadata","unverified_enum_metadata",
+                   "valid_channel_value","missing_channel_value","null_channel_value",
+                   "provider_channel_read_error","invalid_channel_value"}
 
 def audit_values(observed):
     """Optional private local numeric/boolean observations, never arbitrary
@@ -115,7 +118,7 @@ def audit_record(row, data, *, values=False):
     if isinstance(diagnostic,dict) and diagnostic.get("reason") in {"reported","no_verified_property","no_valid_value","unavailable_or_query_failed"}:
         result["read_reason"]=diagnostic["reason"]
         raw_counts=diagnostic.get("counts",{})
-        if isinstance(raw_counts,dict):result["read_diagnostic_counts"]={k:v for k,v in raw_counts.items() if k in {"missing_or_ambiguous_property","unverified_numeric_metadata","unverified_enum_metadata"} and type(v) is int and 0<=v<=10}
+        if isinstance(raw_counts,dict):result["read_diagnostic_counts"]={k:v for k,v in raw_counts.items() if k in DIAGNOSTIC_COUNTS and type(v) is int and 0<=v<=10}
         timing=diagnostic.get("timing_ms")
         if isinstance(timing,dict):result["provider_timing_ms"]=audit_timing(timing)
     for field in ("detected_operations","currently_verified_operations"):
@@ -159,6 +162,11 @@ def audit(link, offset=0, limit=5, room=None, *, batch=False, values=False):
     counts = {"reported": 0, "unavailable": 0, "unknown": 0, "query_failed": 0}
     page=rows[offset:offset+limit]
     batch_timings={}
+    chunk_timings={}
+    def add_timing(target,timing):
+        for k,v in timing.items():
+            agg=target.setdefault(k,{"sum_ms":0,"samples":0})
+            agg["sum_ms"]+=v;agg["samples"]+=1
     def failed(row):
         return {"id":row["id"],"kind":row.get("kind") if row.get("kind") in ICON else "unknown",
                 "status":"query_failed","detected_operations":[],"currently_verified_operations":[]}
@@ -169,6 +177,8 @@ def audit(link, offset=0, limit=5, room=None, *, batch=False, values=False):
             chunk=page[i:i+2]; tick=time.monotonic()
             args={"offset":offset+i,"limit":len(chunk)}
             if room:args["room"]=room
+            timing={}
+            timing_source="missing"
             try:
                 reply=read_command(link,"overview",args)
                 returned=reply.get("devices")
@@ -183,14 +193,30 @@ def audit(link, offset=0, limit=5, room=None, *, batch=False, values=False):
                     # This independent backend cannot grant or detect write operations.
                     records.append(audit_record(r,{"device":x["device"],"read_status":status,"physical_verification":False,
                         "read_diagnostics":x.get("read_diagnostics",{}),"read_observation":x},values=values))
-                for k,v in audit_timing(reply.get("provider_batch_timing_ms")).items():
-                    agg=batch_timings.setdefault(k,{"sum_ms":0,"samples":0})
-                    agg["sum_ms"]+=v;agg["samples"]+=1
+                if len(chunk)>1:
+                    timing=audit_timing(reply.get("provider_batch_timing_ms"))
+                    if timing:
+                        timing_source="shared_session"
+                        add_timing(batch_timings,timing)
+                else:
+                    # The gateway deliberately reads the final singleton via
+                    # its ordinary per-device transaction; count it once in
+                    # the all-chunk aggregate, not the shared-session aggregate.
+                    timing=records[0].get("provider_timing_ms",{})
+                    if timing:timing_source="single_device"
+                add_timing(chunk_timings,timing)
             except (LinkError,ValueError,KeyError,TypeError,AttributeError,OSError):
                 records=[failed(r) for r in chunk]
             elapsed=max(0,round((time.monotonic()-tick)*1000))
             # The duration belongs to the chunk, not to each row independently.
             report.setdefault("batch_elapsed_ms",[]).append(elapsed)
+            report.setdefault("batch_chunks",[]).append({
+                "size":len(chunk),"elapsed_ms":elapsed,"timing_source":timing_source,
+                "provider_timing_ms":timing,
+                "reported":sum(x["status"]=="reported" for x in records),
+                "unknown":sum(x["status"]=="unknown" for x in records),
+                "unavailable":sum(x["status"]=="unavailable" for x in records),
+                "query_failed":sum(x["status"]=="query_failed" for x in records)})
             for result in records:
                 counts[result["status"]]+=1;report["devices"].append(result)
     else:
@@ -203,7 +229,15 @@ def audit(link, offset=0, limit=5, room=None, *, batch=False, values=False):
                 result=failed(row)
             result["elapsed_ms"]=max(0,round((time.monotonic()-row_started)*1000))
             counts[result["status"]]+=1;report["devices"].append(result)
-    if batch:report["provider_batch_timing_aggregate"]=batch_timings
+    if batch:
+        report["provider_batch_timing_aggregate"]=batch_timings
+        report["provider_chunk_timing_aggregate"]=chunk_timings
+        report["provider_chunk_timing_coverage"]={
+            "expected":len(report.get("batch_chunks",[])),
+            "reported":sum(bool(x["provider_timing_ms"]) for x in report.get("batch_chunks",[])),
+            "shared_expected":sum(x["size"]>1 for x in report.get("batch_chunks",[])),
+            "shared_reported":sum(x["timing_source"]=="shared_session" for x in report.get("batch_chunks",[]))}
+
     timings={}
     for result in report["devices"]:
         for key,value in result.get("provider_timing_ms",{}).items():

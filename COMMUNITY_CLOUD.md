@@ -211,3 +211,13 @@ python3 mhome.py --url http://127.0.0.1:9270/mcp --token-file "$DEST/read.token"
 `--batch` 仅支持 owner read token，分页仍最多5台、分组2+2+1；每组仅复用一次隔离上游会话，但每台仍重新取家庭目录、核对登记身份、读取匹配规格和属性。没有跨请求缓存、跨用户/家庭共享或自动重试；一组失败则整组不可用/失败，不提交不完整的成功结果；scoped token 继续逐台读取。普通逐台审计保留。统计 `provider_batch_timing_aggregate` 是每组总阶段耗时/次数而非每台耗时；末单台仍有原 `provider_timing_aggregate`。比较相同设备、同主机、同 provider，在相同状态下三轮交替测量 `elapsed_ms`、失败数、逐台回执。新增 `--values` 的类型白名单回执供所有者本地对照 App；仅汇报是否一致及覆盖数量，不上报具体设备状态/标识。所有云控制保持禁用。真实网络提速尚待测量。
 
 English: multi-channel switch reads require a complete one-to-one match against the exact public MIoT specification and pinned provider aliases. Individual boolean values are labeled by SIID:PIID; the device has no guessed combined power state. A partial response stays unknown. Night lights may report verified battery/illuminance only. Optional owner-only `audit --batch` groups up to two devices per isolated session, still rechecks fresh membership and identity for each device, preserves scoped single reads, and never retries. `--values` is local private evidence to compare against the Mi Home app; only anonymized counts should be shared. Batch timing is per session, not per-device latency. No physical or speed claims are made until tested.
+
+
+### 增量验收与故障定位 / Incremental verification
+
+- 对已核验的多路开关，`audit` 的有限诊断计数区分有效布尔值、缺失键、null、上游明确读取失败标记以及其他无效类型。原始错误文本与私有标识绝不输出；仍只有布尔读回才视为成功。若全部通道无回执，不猜测实际状态、不自动重试、不改变属性或授权。请仅反馈各型号的分类计数。
+- 五台批量页的 `batch_chunks` 显示每一组的台数、耗时、回执计数及计时来源；`provider_batch_timing_aggregate` 仅汇总共享会话（2+2），`provider_chunk_timing_aggregate` 汇总共享和末单台事务（2+2+1），`provider_chunk_timing_coverage` 明示每种样本数/应有数。缺失记录为 missing，不补造或重复计数。若全部三组都有合法阶段回执，覆盖应为 3/3，原共享会话样本为 2/2。
+- 冷查先停止**本次隔离测试网关**并等待它确实退出，再启动同端口新进程，确认新进程的只读 MCP 握手成功方可开始计时。若仍占用，记录失败并由所有者检查原进程，不自动杀进程、换端口或重试。前台与守护监听统一使用数字 loopback，不进行 DNS 查询，不允许共享活动监听端口。Windows 安全独占可能需要等旧连接释放。
+
+For a verified multi-channel switch, the audit now counts actual booleans, missing keys, nulls, an explicit provider read-failure marker and other invalid types separately, without exposing provider strings or private identifiers. Unknown remains unknown.
+A five-device batch reports every chunk's timing source and status counts: shared sessions (2+2) in the legacy aggregate, all transactions including the final singleton (2+2+1) in the new chunk aggregate, and explicit observed/expected coverage. No missing samples are invented. Wait for the exact isolated gateway process to exit before reusing a port, verify authenticated readiness before starting a cold benchmark, and record any bind failure rather than killing another service or retrying. Real appliance values and future network timings remain unverified until owner testing.

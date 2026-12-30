@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import tempfile
 from pathlib import Path
@@ -165,6 +166,16 @@ class CommunityTests(unittest.TestCase):
             self.assertEqual(result["state"],state)
             self.assertEqual(result["attributes"],{"switch_channel_states":values})
             p.call.assert_called_with("get_device_properties",{"did":row["did"],"prop_names":["on-2","on-3","on-4"]})
+        bad_reply={"on-2":"<读取失败: PRIVATE DEVICE DETAIL>","on-3":None}
+        p=self.provider([[row],flat,bad_reply])
+        with patch("community_backend.public_spec_metadata",return_value=pub):
+            result=p.read(candidate_rows([row],HOME)[0])
+        self.assertEqual(result["state"],"unknown")
+        self.assertEqual(result["attributes"]["switch_channel_states"],{"2:1":None,"3:1":None,"4:1":None})
+        self.assertEqual(result["read_diagnostics"]["counts"]["provider_channel_read_error"],1)
+        self.assertEqual(result["read_diagnostics"]["counts"]["null_channel_value"],1)
+        self.assertEqual(result["read_diagnostics"]["counts"]["missing_channel_value"],1)
+        self.assertNotIn("PRIVATE DEVICE DETAIL",json.dumps(result))
         for invalid in [props[:2], [props[0],dict(props[1],name="on-2"),props[2]],
                         [props[0],dict(props[1],method={"siid":4,"piid":1}),props[2]],
                         [props[0],dict(props[1],rw="w"),props[2]]]:
