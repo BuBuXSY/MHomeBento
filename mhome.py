@@ -83,7 +83,9 @@ def read_command(link,command,args):
 TIMING_FIELDS={"session_ms","directory_ms","spec_ms","property_ms","local_validation_ms","total_ms"}
 DIAGNOSTIC_COUNTS={"missing_or_ambiguous_property","unverified_numeric_metadata","unverified_enum_metadata",
                    "valid_channel_value","missing_channel_value","null_channel_value",
-                   "provider_channel_read_error","invalid_channel_value"}
+                   "provider_channel_read_error","invalid_channel_value",
+                   "unverified_appliance_metadata","valid_property_value","missing_property_value",
+                   "null_property_value","provider_property_read_error","invalid_property_value"}
 
 def audit_values(observed):
     """Optional private local numeric/boolean observations, never arbitrary
@@ -92,8 +94,8 @@ def audit_values(observed):
     attributes=observed.get("attributes")
     if not isinstance(attributes,dict):return {}
     out={}
-    from community_backend import METRICS, ENUM_FIELDS
-    for key in set(METRICS.values())|set(ENUM_FIELDS.values())|{"muted"}:
+    from community_backend import METRICS, ENUM_FIELDS, APPLIANCE_FIELDS
+    for key in set(METRICS.values())|set(ENUM_FIELDS.values())|APPLIANCE_FIELDS|{"muted"}:
         x=attributes.get(key)
         if type(x) in (bool,int,float) and abs(x)<=1e9 and math.isfinite(x):out[key]=x
     channels=attributes.get("switch_channel_states")
@@ -128,7 +130,7 @@ def audit_record(row, data, *, values=False):
     if values:result["read_observation"]=audit_values(data.get("read_observation"))
     return result
 
-def audit(link, offset=0, limit=5, room=None, *, batch=False, values=False):
+def audit(link, offset=0, limit=5, room=None, *, batch=False, values=False, progress=None):
     """Bounded read-only compatibility report through the actual MCP client."""
     if type(offset) is not int or not 0 <= offset <= 10000 or type(limit) is not int or not 1 <= limit <= 5:
         raise LinkError("Audit page must contain 1–5 devices")
@@ -219,6 +221,7 @@ def audit(link, offset=0, limit=5, room=None, *, batch=False, values=False):
                 "query_failed":sum(x["status"]=="query_failed" for x in records)})
             for result in records:
                 counts[result["status"]]+=1;report["devices"].append(result)
+            if progress:progress(len(report["devices"]),len(page),counts.copy())
     else:
         for row in page:
             row_started=time.monotonic()
@@ -229,6 +232,7 @@ def audit(link, offset=0, limit=5, room=None, *, batch=False, values=False):
                 result=failed(row)
             result["elapsed_ms"]=max(0,round((time.monotonic()-row_started)*1000))
             counts[result["status"]]+=1;report["devices"].append(result)
+            if progress:progress(len(report["devices"]),len(page),counts.copy())
     if batch:
         report["provider_batch_timing_aggregate"]=batch_timings
         report["provider_chunk_timing_aggregate"]=chunk_timings
@@ -244,6 +248,11 @@ def audit(link, offset=0, limit=5, room=None, *, batch=False, values=False):
             agg=timings.setdefault(key,{"sum_ms":0,"samples":0})
             agg["sum_ms"]+=value;agg["samples"]+=1
     report["provider_timing_aggregate"]=timings
+    totals={}
+    for row in report["devices"]:
+        for key,value in row.get("read_diagnostic_counts",{}).items():
+            totals[key]=totals.get(key,0)+value
+    report["read_diagnostic_totals"]=totals
     report.update(status="page_checked", counts=counts, elapsed_ms=max(0,round((time.monotonic()-audit_started)*1000)),
                   all_page_reported=bool(report["devices"]) and counts["reported"]==len(report["devices"]),
                   note="State and capability reports only. Read-token permissions are not owner control permissions. Compare against the Mi Home app; unlisted devices and physical actions are not verified.")
@@ -395,7 +404,7 @@ def main():
     menu_parser=sub.add_parser("menu")
     menu_parser.add_argument("--control-token-file",type=Path,help="Optional, owner-approved foreground manual control")
     audit_parser=sub.add_parser("audit",help="只读分页验收设备回执与可检测能力")
-    audit_parser.add_argument("--batch",action="store_true",help="独立社区后端有界双设备查询（仍逐台核对目录）");audit_parser.add_argument("--values",action="store_true",help="本地私有验收已核实读值，分享前脱敏");audit_parser.add_argument("--room");audit_parser.add_argument("--offset",type=int,default=0);audit_parser.add_argument("--limit",type=int,default=5)
+    audit_parser.add_argument("--progress",action="store_true",help="只在 stderr 输出每批已完成数量与回执统计，不含设备身份");audit_parser.add_argument("--batch",action="store_true",help="独立社区后端有界双设备查询（仍逐台核对目录）");audit_parser.add_argument("--values",action="store_true",help="本地私有验收已核实读值，分享前脱敏");audit_parser.add_argument("--room");audit_parser.add_argument("--offset",type=int,default=0);audit_parser.add_argument("--limit",type=int,default=5)
     overview=sub.add_parser("overview")
     overview.add_argument("--room");overview.add_argument("--offset",type=int,default=0);overview.add_argument("--limit",type=int,default=5)
     d=sub.add_parser("devices");d.add_argument("--room");d.add_argument("--name");d.add_argument("--kind",choices=sorted(ICON))
@@ -433,7 +442,9 @@ def main():
                 control.check_manual()
             menu(link,control);return 0
         if a.command=="audit":
-            result=audit(link,a.offset,a.limit,a.room,batch=a.batch,values=a.values)
+            def page_progress(done,total,counts):
+                print(f"📡 回执进度 {done}/{total} · 已报告 {counts['reported']} · 未知 {counts['unknown']} · 不可用 {counts['unavailable']} · 失败 {counts['query_failed']}",file=sys.stderr,flush=True)
+            result=audit(link,a.offset,a.limit,a.room,batch=a.batch,values=a.values,progress=page_progress if a.progress else None)
             print(json.dumps(result,ensure_ascii=False,allow_nan=False,indent=2) if a.json else pretty_audit(result))
             return 0 if result.get("all_page_reported") else 1
         args={}

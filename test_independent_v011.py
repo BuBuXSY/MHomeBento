@@ -35,6 +35,24 @@ class IndependentTests(unittest.TestCase):
             self.assertEqual(compatibility["currently_verified_operations"],{})
             self.assertNotIn("set_device",{t["name"] for t in g.tools("read")})
             p.set.assert_not_called()
+    def test_appliance_candidate_gateway_never_grants_actuation(self):
+        row=dict(self.row,id="community_airer",category="airer",kind="sensor",
+                 spec_type="urn:miot-spec-v2:device:airer:0000A00D:feibit-lch01sd:1")
+        with patch.object(c,"MijiaProvider") as provider:
+            p=provider.return_value
+            p.discover.return_value=[row]
+            p.read.return_value={"state":"measurement","attributes":{"airer_position_code":2,"remaining_minutes":12},
+                "read_diagnostics":{"reason":"reported","counts":{"valid_property_value":2}}}
+            g=h.Gateway(dict(self.cfg,devices=[row]),self.root)
+            state=g.tool("get_device_state",{"device_id":row["id"]},"read")
+            self.assertEqual(state["attributes"]["airer_position_code"],2)
+            compat=g.tool("get_device_compatibility",{"device_id":row["id"]},"read")
+            self.assertEqual(compat["detected_operations"],{})
+            self.assertEqual(compat["currently_verified_operations"],{})
+            observed=terminal.audit_values(compat["read_observation"])
+            self.assertEqual(observed["attributes"],{"airer_position_code":2,"remaining_minutes":12})
+            self.assertNotIn("set_device",{x["name"] for x in g.tools("read")})
+            p.set.assert_not_called()
     def test_owner_read_snapshot_batches_two_and_scoped_stays_one(self):
         from datetime import datetime,timezone,timedelta
         d2=dict(self.row,id="community_lamp2",community_did="lamp2")

@@ -63,6 +63,14 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(report["devices"][0]["currently_verified_operations"],[])
         self.g.backend.set.assert_not_called()
 
+    def test_audit_progress_separate_json_stdout(self):
+        r=self.cli("--json","audit","--progress","--limit","1")
+        self.assertEqual(r.returncode,0,r.stderr)
+        self.assertEqual(json.loads(r.stdout)["counts"]["reported"],1)
+        self.assertIn("1/1",r.stderr)
+        self.assertNotIn(self.id,r.stderr)
+        self.assertIn("read_diagnostic_totals",json.loads(r.stdout))
+
     def test_audit_invalid_bounds_and_missing_report(self):
         for limit in (0,6):
             self.assertNotEqual(self.cli("audit","--limit",str(limit)).returncode,0)
@@ -115,7 +123,9 @@ class TerminalTests(unittest.TestCase):
         second={"total":5,"devices":states[2:4],"provider_batch_timing_ms":{"session_ms":12,"total_ms":70}}
         third={"total":5,"devices":states[4:]}
         with unittest.mock.patch.object(t,"read_command",side_effect=[{"devices":rows},first,second,third]):
-            r=t.audit(link,limit=5,batch=True)
+            progress=MagicMock();r=t.audit(link,limit=5,batch=True,progress=progress)
+        self.assertEqual([c.args[0] for c in progress.call_args_list],[2,4,5])
+        self.assertEqual(r["read_diagnostic_totals"]["provider_channel_read_error"],10)
         self.assertEqual(r["provider_batch_timing_aggregate"]["session_ms"],{"sum_ms":23,"samples":2})
         self.assertEqual(r["provider_chunk_timing_aggregate"]["session_ms"],{"sum_ms":36,"samples":3})
         self.assertEqual(r["provider_timing_aggregate"]["session_ms"],{"sum_ms":13,"samples":1})

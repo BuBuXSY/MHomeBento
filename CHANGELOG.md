@@ -1,6 +1,7 @@
 # 📝 Changelog
 
 ## 0.11.0
+- Independent community read-only appliance candidates: clothes airer, pet drinking fountain and water dispenser; exact public service/property tuple, types, ranges, units and enum validation, no actuation. Add anonymous typed property diagnostic totals and opt-in stderr progress for bounded audits, without additional requests.
 - Visual refresh: bilingual landing sections, source-bundled SVG brand banner, quick demo and backend comparison, responsive read-only dashboard, grouped emoji terminal menu and exact typed channel receipt badges. No new network requests, credentials, write tools or control permissions.
 - Pilot hardening: anonymized multi-channel value failure counts, per-chunk timing coverage including the final singleton, clear occupied-port failure and exclusive numeric loopback listener for foreground and guarded startup. No state inference or new control path.
 - Guided owner-only interactive post-QR onboarding: choose one home and explicit device indices, revalidate exact identities, create only a new private read-only config and token. No pipe confirmation, auto-login, device commands or service startup. Real terminal through synthetic MCP provider tested.

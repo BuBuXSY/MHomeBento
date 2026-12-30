@@ -27,7 +27,8 @@ HOME = re.compile(r"^[A-Za-z0-9_.:-]{1,120}$")
 CATEGORIES = {**LEGACY_CATEGORIES, "switch":"switch", "outlet":"switch",
               "night-light":"light", "occupancy-sensor":"binary_sensor",
               "magnet-sensor":"binary_sensor", "motion-sensor":"binary_sensor",
-              "television":"media_player"}
+              "television":"media_player",
+              "airer":"sensor", "pet-drinking-fountain":"sensor", "water-dispenser":"sensor"}
 # Only these provider methods are accessible. No generic RPC or authentication.
 TOOLS = {
     "list_homes": set(),
@@ -53,6 +54,32 @@ METRICS = {
     "brightness":"brightness_percent", "current-position":"position_percent",
     "illumination":"illumination_lux", "target-temperature":"target_temperature", "color-temperature":"color_temperature_kelvin", "volume":"volume_percent",
 }
+# Public MIoT appliance specifications: strict service/property allowlists.
+# These are sensor-only inventory candidates, never power/actuator mappings.
+# Do not read IPs, Wi-Fi details, child devices, UV/heater/motor controls,
+# lock state, account metadata, or vendor arbitrary properties.
+APPLIANCE_RULES = {
+    "airer": {
+        "fault": ("airer", "enum", "appliance_fault_code", None),
+        "status": ("airer", "enum", "appliance_status_code", None),
+        "current-position": ("airer", "enum", "airer_position_code", None),
+        "left-time": ("airer", "numeric", "remaining_minutes", "minutes"),
+    },
+    "pet-drinking-fountain": {
+        "fault": ("pet-drinking-fountain", "enum", "appliance_fault_code", None),
+        "mode": ("pet-drinking-fountain", "enum", "appliance_mode_code", None),
+        "filter-left-time": ("filter", "numeric", "filter_remaining_days", "days"),
+    },
+    "water-dispenser": {
+        "fault": ("water-dispenser", "enum", "appliance_fault_code", None),
+        "status": ("water-dispenser", "enum", "appliance_status_code", None),
+        "temperature": ("water-dispenser", "numeric", "temperature", "celsius"),
+        "target-temperature": ("water-dispenser", "numeric", "target_temperature", "celsius"),
+        "filter-life-level": ("filter", "numeric", "filter_life_percent", "percentage"),
+    },
+}
+APPLIANCE_FIELDS = frozenset(rule[2] for rules in APPLIANCE_RULES.values() for rule in rules.values())
+APPLIANCE_PROPS = frozenset(key for rules in APPLIANCE_RULES.values() for key in rules)
 MAX_RESULT = 512 * 1024
 CHANNEL_NAME = re.compile(r"^on-([1-9][0-9]{0,4})(?:-([1-9][0-9]{0,4}))?$")
 MAX_CHANNELS = 8
@@ -133,6 +160,69 @@ def verified_switch_channels(urn, entries):
             return {}
         mapped[name]=(sid,pid)
     return mapped if set(mapped.values())==expected and len(mapped)==len(expected) else {}
+
+
+def value_diagnostic(props, key, valid):
+    """Classify missing/failed/malformed readings without exporting raw strings."""
+    if key not in props:return "missing_property_value"
+    value=props[key]
+    if value is None:return "null_property_value"
+    if isinstance(value,str) and value.startswith("<读取失败: ") and value.endswith(">"):
+        return "provider_property_read_error"
+    return "valid_property_value" if valid else "invalid_property_value"
+
+
+def appliance_contract(urn, entries, category):
+    """Require an unambiguous flattened property and exact public readable tuple.
+    Return only approved numeric/enum interpretation; no writable capability.
+    """
+    rules=APPLIANCE_RULES[category]
+    public=public_spec_metadata(urn)
+    verified={};counts=Counter()
+    for key,(service,kind,field,unit) in rules.items():
+        related=[p for p in entries if isinstance(p,dict) and isinstance(p.get("name"),str)
+                 and (p["name"]==key or p["name"].startswith((key+"-",key+"_")))]
+        if len(related)!=1 or related[0]["name"]!=key:
+            counts["missing_or_ambiguous_property"]+=1;continue
+        p=related[0];m=p.get("method");fmt=p.get("type")
+        if not isinstance(m,dict) or p.get("rw") not in {"r","rw"} or any(type(m.get(k)) is not int or not 1<=m[k]<=65535 for k in ("siid","piid")):
+            counts["unverified_appliance_metadata"]+=1;continue
+        hits=[x for x in public if x["siid"]==m["siid"] and x["piid"]==m["piid"]]
+        if len(hits)!=1:
+            counts["unverified_appliance_metadata"]+=1;continue
+        x=hits[0];pf=x.get("format")
+        if x.get("service")!=service or x.get("property")!=key or not isinstance(pf,str) or not (pf==fmt or (fmt in {"int","uint"} and pf.startswith(fmt))):
+            counts["unverified_appliance_metadata"]+=1;continue
+        if kind=="enum":
+            if fmt not in {"int","uint","bool"}:
+                counts["unverified_enum_metadata"]+=1;continue
+            values=public_enum_values(urn,p,key)
+            if not values:
+                counts["unverified_enum_metadata"]+=1;continue
+            verified[key]=(field,fmt,values,None)
+        else:
+            bounds=p.get("range")
+            if (fmt not in {"int","uint","float"} or x.get("unit")!=unit or p.get("unit",unit)!=unit or
+                x.get("range")!=bounds or not isinstance(bounds,list) or len(bounds)!=3 or
+                not all(type(b) in (float,int) and math.isfinite(b) for b in bounds) or bounds[0]>bounds[1] or bounds[2]<=0):
+                counts["unverified_numeric_metadata"]+=1;continue
+            verified[key]=(field,fmt,None,bounds)
+    return verified,counts
+
+
+def appliance_values(props, verified, counts):
+    attributes={}
+    for key,(field,fmt,values,bounds) in verified.items():
+        v=props.get(key)
+        valid=False
+        if values is not None:
+            valid=type(v) is (bool if fmt=="bool" else int) and v in values
+        elif type(v) in ((int,float) if fmt=="float" else (int,)):
+            try:valid=math.isfinite(v) and bounds[0]<=v<=bounds[1]
+            except OverflowError:pass
+        counts[value_diagnostic(props,key,valid)]+=1
+        if valid:attributes[field]=v
+    return attributes
 
 
 def safe_label(value, fallback):
@@ -289,7 +379,7 @@ class MijiaProvider:
         if name == "get_device_properties":
             did, props = args["did"], args["prop_names"]
             if (not isinstance(did, str) or not DID.fullmatch(did) or not isinstance(props, list)
-                    or not props or len(props)>10 or any(not isinstance(p, str) or not (any(p in v for v in PROPS.values()) or p in NIGHT_LIGHT_PROPS or CHANNEL_NAME.fullmatch(p)) for p in props)):
+                    or not props or len(props)>10 or any(not isinstance(p, str) or not (any(p in v for v in PROPS.values()) or p in NIGHT_LIGHT_PROPS or p in APPLIANCE_PROPS or CHANNEL_NAME.fullmatch(p)) for p in props)):
                 raise BridgeError("Invalid provider property request")
     def call(self, name, args):
         self._validate_call(name, args)
@@ -435,6 +525,20 @@ class MijiaProvider:
         if not isinstance(spec, dict) or spec.get("spec_type") != d["spec_type"] or not isinstance(spec.get("properties"), list):
             raise BridgeError("Provider specification identity not verified")
         entries = spec["properties"]
+        if d["category"] in APPLIANCE_RULES:
+            try:
+                contract,counts=appliance_contract(d["spec_type"],entries,d["category"])
+            except (OSError,ValueError,TypeError,KeyError,AttributeError,OverflowError):
+                contract,counts={},Counter({"unverified_appliance_metadata":1})
+            attrs={}
+            if contract:
+                props=yield "get_device_properties",{"did":d["community_did"],"prop_names":list(contract)}
+                if not isinstance(props,dict):raise BridgeError("Unexpected appliance properties")
+                attrs=appliance_values(props,contract,counts)
+            return {"state":"measurement" if attrs else "unknown","attributes":attrs,
+                    "source":"community_provider_read_only","read_diagnostics":{
+                        "reason":"reported" if attrs else "no_valid_value" if contract else "no_verified_property",
+                        "counts":dict(counts)}}
         verified = {}
         enum_values = {}
         failures = Counter()
@@ -526,6 +630,7 @@ class MijiaProvider:
         attributes = {}
         for key, prop in verified.items():
             v = props.get(key)
+            before=len(attributes)
             if key in enum_values and type(v) is (bool if prop.get("type")=="bool" else int) and v in enum_values[key]:
                 attributes[ENUM_FIELDS[key]]=v
             elif key=="mute" and type(v) is bool:
@@ -536,6 +641,7 @@ class MijiaProvider:
                         attributes[METRICS[key]] = v
                 except OverflowError:
                     pass
+            failures[value_diagnostic(props,key,(key=="on" and type(power) is bool) or len(attributes)>before)]+=1
         # A verified numeric observation is a reported measurement, not a
         # power state. Never convert it to on/off.
         if state == "unknown" and attributes:

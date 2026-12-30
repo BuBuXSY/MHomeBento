@@ -221,3 +221,21 @@ English: multi-channel switch reads require a complete one-to-one match against 
 
 For a verified multi-channel switch, the audit now counts actual booleans, missing keys, nulls, an explicit provider read-failure marker and other invalid types separately, without exposing provider strings or private identifiers. Unknown remains unknown.
 A five-device batch reports every chunk's timing source and status counts: shared sessions (2+2) in the legacy aggregate, all transactions including the final singleton (2+2+1) in the new chunk aggregate, and explicit observed/expected coverage. No missing samples are invented. Wait for the exact isolated gateway process to exit before reusing a port, verify authenticated readiness before starting a cold benchmark, and record any bind failure rather than killing another service or retrying. Real appliance values and future network timings remain unverified until owner testing.
+
+
+## 🧺 Appliance telemetry / 扩展设备状态诊断
+
+Independent read-only candidates now include clothes airers, pet drinking fountains and water dispensers. They are enrolled as sensors and cannot publish control tools. The local allowlist resolves only exact public readable service/property + SIID/PIID, provider type, unit, numeric range and enum sets, with ambiguity rejected. The public specifications and independently installed provider 5.0.0 flattening were checked without any owner's account, using public examples feibit-lch01sd, mmgg-s1 and chunmi-tsa1. This is public metadata validation, not physical-device certification.
+
+- `airer`: raw fault/status/position codes, remaining minutes; no motor, UV or dryer request.
+- `pet-drinking-fountain`: raw fault/mode codes, filter remaining days; no power or feeding.
+- `water-dispenser`: raw fault/status codes, current/target temperature, filter life percent; no heating, UV, water dispensing or power. Other appliances and all network/gateway credentials, camera and lock data remain out of scope.
+- Multiple same-name properties, inaccessible data, metadata mismatch and provider failure remain unknown. A valid measurement does not verify every requested property, action or physical state.
+
+```sh
+python3 mhome.py --token-file /private/read.token --json audit --batch --limit 5 --progress
+```
+
+`--progress` emits anonymous completed/total and status counts on stderr after each existing bounded chunk; stdout is still the same structured report with additive `read_diagnostic_totals` aggregated for the current page. No additional provider calls, parallel session sharing, state caching, retries, or public endpoint. Unsupported categories must be owner-reviewed and newly enrolled using a new private preview/config; existing installations are not changed. Repeated cloud polling remains disabled until a safe supported event interface is verified; [local status watch](STATUS_WATCH.md) remains opt-in for existing supported routes.
+
+中文：新增晾衣机、宠物饮水机、饮水机为实验性只读候选，先确认公开规格，再在已授权家庭内重新选择登记。所有状态码保留原始值，不猜用途，不开启控制。进度与汇总只统计回执，不回传上游原始报错、账号/设备身份或认证数据。验收值 `--values` 仅在本地查看，分享前脱敏。实际设备是否支持与米家 App 对照仍需现场验证。

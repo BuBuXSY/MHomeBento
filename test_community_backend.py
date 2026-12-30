@@ -144,6 +144,66 @@ class CommunityTests(unittest.TestCase):
             check_identity(r)
             self.assertIn(r["kind"],gateway.DOMAINS)
 
+    def test_appliance_exact_public_service_and_typed_receipts(self):
+        for category,service,extra,expected in [
+            ("airer","airer",("current-position",3,"uint",None,None,[0,1,2],2),"airer_position_code"),
+            ("pet-drinking-fountain","filter",("filter-left-time",3,"uint","days",[0,30,1],None,12),"filter_remaining_days"),
+            ("water-dispenser","water-dispenser",("temperature",5,"uint","celsius",[0,100,1],None,42),"temperature"),
+        ]:
+            with self.subTest(category=category):
+                row=dict(LIGHT,spec_type=f"urn:miot-spec-v2:device:{category}:0000A001:public-test:1")
+                d=candidate_rows([row],HOME)[0]
+                self.assertEqual(d["kind"],"sensor");self.assertEqual(d["allowed_ops"],[])
+                name,pid,fmt,unit,bounds,enum,value=extra
+                vl=[{"value":v,"description":"public code"} for v in enum] if enum else None
+                p1={"name":name,"method":{"siid":2,"piid":pid},"rw":"r","type":fmt,"range":bounds,"value-list":vl}
+                public={"service":service,"property":name,"siid":2,"piid":pid,"format":"uint8","unit":unit,"range":bounds,"values":vl}
+                unrelated={"name":"on","method":{"siid":4,"piid":1},"rw":"rw","type":"bool"}
+                spec={"spec_type":row["spec_type"],"properties":[p1,unrelated]}
+                p=self.provider([[row],spec,{name:value,"on":True}])
+                with patch("community_backend.public_spec_metadata",return_value=[public]):
+                    state=p.read(d)
+                self.assertEqual(state["state"],"measurement");self.assertEqual(state["attributes"],{expected:value})
+                self.assertEqual(p.call.call_args.args[1]["prop_names"],[name])
+                self.assertEqual(state["read_diagnostics"]["counts"]["valid_property_value"],1)
+                for bad in (dict(public,service="other"),dict(public,piid=99)):
+                    p=self.provider([[row],spec])
+                    with patch("community_backend.public_spec_metadata",return_value=[bad]):
+                        self.assertEqual(p.read(d)["state"],"unknown")
+                    self.assertEqual(p.call.call_count,2)
+                with self.assertRaises(BridgeError):p.set(d,"power",True)
+
+    def test_appliance_values_error_privacy_and_strict_enum(self):
+        row=dict(LIGHT,spec_type="urn:miot-spec-v2:device:airer:0000A00D:public-test:1")
+        d=candidate_rows([row],HOME)[0]
+        vl=[{"value":0},{"value":1}]
+        props=[{"name":key,"rw":"r","type":"uint","method":{"siid":2,"piid":pid},"value-list":vl}
+               for key,pid in [("fault",1),("status",2),("current-position",3)]]
+        pub=[{"service":"airer","property":q["name"],"siid":2,"piid":q["method"]["piid"],"format":"uint8","values":vl} for q in props]
+        spec={"spec_type":row["spec_type"],"properties":props}
+        p=self.provider([[row],spec,{"fault":"<读取失败: secret account data>","status":None,"current-position":True}])
+        with patch("community_backend.public_spec_metadata",return_value=pub):
+            result=p.read(d)
+        self.assertEqual(result["state"],"unknown")
+        counts=result["read_diagnostics"]["counts"]
+        self.assertEqual(counts["provider_property_read_error"],1)
+        self.assertEqual(counts["null_property_value"],1)
+        self.assertEqual(counts["invalid_property_value"],1)
+        self.assertNotIn("secret account data",json.dumps(result))
+        p=self.provider([[row],dict(spec,properties=props+[dict(props[0],name="fault-4")]),{"status":8}])
+        with patch("community_backend.public_spec_metadata",return_value=pub):
+            result=p.read(d)
+        self.assertEqual(result["state"],"unknown")
+        self.assertEqual(result["read_diagnostics"]["counts"]["missing_property_value"],1)
+        self.assertNotIn("fault",p.call.call_args.args[1]["prop_names"])
+
+    def test_single_property_read_failure_classified_without_raw_detail(self):
+        p=self.provider([[LIGHT],SPEC,{"on":"<读取失败: private token>"}])
+        r=p.read(candidate_rows([LIGHT],HOME)[0])
+        self.assertEqual(r["state"],"unknown")
+        self.assertEqual(r["read_diagnostics"]["counts"]["provider_property_read_error"],1)
+        self.assertNotIn("private token",json.dumps(r))
+
     def test_switch_multichannel_ambiguity_not_guessed(self):
         row=dict(LIGHT,spec_type="urn:miot-spec-v2:device:switch:0000A001:test:1")
         prop=SPEC["properties"][0]
