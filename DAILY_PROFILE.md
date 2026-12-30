@@ -52,7 +52,7 @@ python3 daily_profile.py profile --config "$CFG" --profile "$PREFS" \
   --show-private-labels` and no edits/output to review local selections. Never
   include private-label output in a shared report.
 - **安全约束 / Security:** The sidecar is stored as a new `.profile.json` sibling
-  in the **same private directory**. It contains private IDs/aliases and a local
+  in the **same private directory**. Cross-directory requests are refused before inspecting unrelated path metadata or Windows ACLs. / 跨目录请求在检查无关路径或 ACL 前直接拒绝。 It contains private IDs/aliases and a local
   digest of the exact configuration bytes (not of credentials referenced by the
   configuration). The digest is not printed. Any configuration byte change
   invalidates this profile; review and create a fresh profile for the changed

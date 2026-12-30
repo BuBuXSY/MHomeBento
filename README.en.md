@@ -95,7 +95,7 @@ An old-port allowlist fails with `loopback_host_port_mismatch` before credential
 | 🔍 [Device diagnostics](COMMUNITY_CLOUD.md) | Distinguish recognized upstream evidence from unattributed receipts without guessing a timeout root cause or retrying automatically |
 | 🛡️ [Reliable control receipts](CONTROL_ACCEPTANCE.md) | Separate not-started, possibly-attempted dispatch, exact receipt and independent fresh gateway readback; never replay an uncertain command |
 | 🏠 [Mi Home App reconciliation](CAPABILITY_MATRIX.md) | Owner-local manual feature checklist compared with existing audit snapshots; anonymized capability/evidence gaps, no assumed support |
-| ⭐ [Daily favorites and review](DAILY_PROFILE.md) | Owner-local aliases and favorites, room summaries, historical offline and verified consumables evidence; private labels opt-in, no automatic push or control |
+| ⭐ [Daily favorites and review](DAILY_PROFILE.md) | Owner-local aliases and favorites, room summaries, historical offline and verified consumables evidence; sidecars are restricted to the same private directory before inspecting metadata; private labels opt-in, no automatic push or control |
 | 📦 [Upgrade and recovery](MAINTENANCE.md) | Native/container source package validation, isolated restoration comparison and preview-first upgrade; exact installer file allowlists exclude stray private files |
 
 > 🔒 The authorization boundary is unchanged. A reported gateway value, a simulated action, an owner-entered App observation and real physical control are distinct evidence. No mandatory full HA, unauthorized cloud writes, pairing, OTA or sharing management.

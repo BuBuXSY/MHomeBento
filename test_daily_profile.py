@@ -134,8 +134,14 @@ class DailyProfileTests(unittest.TestCase):
         self.assertEqual(original, self.profile_path.read_bytes())
         with self.assertRaises(daily.DailyError):
             daily.save_profile(self.root/"profile.json", self.cfg, self.profile)
-        with self.assertRaises(daily.DailyError):
-            daily.save_profile(self.root.parent/"prefs.profile.json", self.cfg, self.profile)
+        # The unrelated parent may have a broad ACL (e.g. Windows CI temp).
+        # Same-household rejection must happen before any metadata inspection.
+        with patch.object(daily, "verify_private", side_effect=AssertionError("outside ACL must not be inspected")) as acl, \
+             patch.object(daily, "no_links", side_effect=AssertionError("outside path must not be inspected")) as links:
+            with self.assertRaisesRegex(daily.DailyError, "same private config directory"):
+                daily.save_profile(self.root.parent/"prefs.profile.json", self.cfg, self.profile)
+            acl.assert_not_called()
+            links.assert_not_called()
         with self.assertRaises(daily.DailyError):
             daily.save_profile(self.root/"other.profile.json",
                                dict(self.cfg, digest="0"*64), self.profile)

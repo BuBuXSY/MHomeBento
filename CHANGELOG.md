@@ -4,7 +4,7 @@
 - Five-track pilot: device read diagnostics with fixed sanitized provider evidence classifications; no extra routine provider calls, no invented timeout cause, no automatic retry.
 - Single-operation control acceptance now records which local transport/receipt/readback phase was observed. Prove not-started only before transport invocation; any later uncertainty remains possibly attempted. No persistent private audit, no new grants or second send.
 - Owner-local App checklist and existing audit reconciliation, with explicit unknown/unsampled/unsupported evidence boundaries. No vendor account access or claim of verified physical capability.
-- Local favorites/aliases sidecar and historical room/consumables/offline review; no change to gateway authorization or automated appliance commands.
+- Local favorites/aliases sidecar and historical room/consumables/offline review; reject cross-directory sidecars before any unrelated path/ACL metadata inspection, preserving Windows and POSIX behavior. No change to gateway authorization or automated appliance commands.
 - Preview-first native/container upgrade and restoration integrity checks. Both installers copy exactly the source manifest, including named web/examples assets; unlisted checkout artifacts are never copied. Bilingual guides and tests updated.
 
 ## 0.11.0

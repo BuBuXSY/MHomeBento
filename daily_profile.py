@@ -192,12 +192,14 @@ def validate_profile(profile, config):
 
 
 def profile_path(path, config):
-    p = local_path(path)
+    # Reject a destination outside the selected household directory before
+    # touching unrelated path metadata (including Windows ACL checks).
+    p = Path(path)
     require(p.parent == config["path"].parent and p.name.endswith(".profile.json")
             and p != config["path"],
             "Choose a .profile.json sibling in the same private config directory")
     safe_rel(p.name)
-    return p
+    return local_path(p)
 
 
 def load_profile(path, config):
