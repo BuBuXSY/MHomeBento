@@ -113,6 +113,34 @@ class MatrixTests(unittest.TestCase):
             out=c.aggregate([report])
             self.assertEqual(out["provider_failure_reason_totals"],{})
 
+    def test_exact_channel_outcomes_and_directory_reason_counts(self):
+        row=record("private-a",status="unknown",channels={"2:1":None,"3:1":None})
+        row["read_reason"]="no_valid_value"
+        row["read_diagnostic_counts"]={"provider_channel_read_error":1,"null_channel_value":1}
+        row["provider_failure_reasons"]={"reported_timeout":1}
+        row["field_diagnostics"]={"switch_channel:2:1":{"status":"provider_channel_read_error","provider_reason":"reported_timeout"},
+                                  "switch_channel:3:1":{"status":"null_channel_value"}}
+        unavailable=record("private-b",status="unavailable")
+        unavailable["read_observation"]={"state":"unavailable","attributes":{}}
+        unavailable["read_reason"]="directory_reported_offline"
+        report=page([row,unavailable])
+        report["read_reason_totals"]={"no_valid_value":1,"directory_reported_offline":1}
+        out=c.aggregate([report],config("private-a","private-b"))
+        g=out["groups"][0]
+        self.assertEqual(g["channel_receipt_counts"],{"valid":0,"missing":0,"null":1,"invalid":0,"provider_error":1,"total":2})
+        self.assertEqual(out["provider_failure_reason_attribution_counts"],{"channel":1,"property":0,"unattributed":0})
+        self.assertEqual(g["properties"]["switch_channel:2:1"]["field_provider_failure_reasons"],{"reported_timeout":1})
+        self.assertEqual(g["properties"]["switch_channel:3:1"]["field_diagnostic_counts"],{"null_channel_value":1})
+        self.assertEqual(g["properties"]["switch_channel:3:1"]["not_sampled"],1)
+        self.assertEqual(out["read_reason_counts"],report["read_reason_totals"])
+        self.assertNotIn("private-a",json.dumps(out))
+        for edit in (lambda r:r["field_diagnostics"]["switch_channel:2:1"].update(provider_reason="SECRET"),
+                     lambda r:r["field_diagnostics"]["switch_channel:3:1"].update(detail="SECRET"),
+                     lambda r:r["field_diagnostics"]["switch_channel:3:1"].update(status="valid_channel_value"),
+                     lambda r:r["field_diagnostics"].update({"switch_channel:7:1":{"status":"null_channel_value"}})):
+            bad=copy.deepcopy(report);edit(bad["devices"][0])
+            with self.assertRaises(c.MatrixError):c.aggregate([bad],config("private-a","private-b"))
+
     def test_partial_and_gaps_must_not_be_complete(self):
         a=page([record("a")],offset=0,total=3,limit=1)
         b=page([record("b")],offset=2,total=3,limit=1)

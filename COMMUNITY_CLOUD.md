@@ -247,3 +247,21 @@ python3 mhome.py --token-file /private/read.token --json audit --batch --limit 5
 `audit --json` 保留既有 `provider_channel_read_error` / `provider_property_read_error` 次数，并附加 `provider_failure_reasons`（每台设备）及 `provider_failure_reason_totals`（本页汇总）用于定位真实错误原因。仅对固定 mijiaAPI 5.0.0 的已确认错误封装及有限公开错误码归类；例如上游报告属性不可读、设备离线/不存在、权限不足、超时。不能核实的代码或格式归为 `unclassified`。这些是属性失败次数，不是额外失败数、设备数或物理状态证据，不能凭此推断 15 台多路开关的故障原因。分类不会新增上游请求、重试、并发或泄露私有错误文本、账号信息、原始设备名/IP/DID/令牌。仅将所选家庭当前回执与米家 App 对照后再决定问题来源。来源：[小米 IoT 控制应用 API 错误码](https://iot.mi.com/new/doc/accesses/direct-access/other-platform-access/control-api)、[独立上游 mijiaAPI 5.0.0](https://pypi.org/project/mijiaAPI/5.0.0/)。
 
 The gateway sensor-only contract admits verified indicator codes and illumination, not device power, alarm, network settings, child inventory, or actions. Router remains unsupported. New finite failure-reason counts report what the provider claimed, not root cause; unrecognized envelopes/codes are unclassified. No extra calls or retries, and no raw provider payloads are disclosed. Compare owner-observed Mi Home app readings before attributing faults.
+
+
+### 🧭 网关与多路开关读取诊断 / Gateway and multichannel diagnostics
+
+Public MIoT inventory/specification checks (no credentials or device calls):
+`xiaomi-hub1` versions 1/2/3 declare Boolean `indicator-light/on` at 3:1;
+none declares a readable `illumination-sensor/illumination`.
+`qdhkl-lonink:1` declares Boolean `gateway/on` at 2:1, **not** an indicator
+light, and does not declare that illumination property. The latter switch is
+not queried or exposed as power. These public specifications do not establish
+the exact installed version or real device capabilities; every read still
+checks the precise enrolled URN. [Public inventory](https://miot-spec.org/miot-spec-v2/instances?status=all).
+
+A missing approved readable property is now diagnosed separately from alias
+ambiguity, provider errors, missing/null/invalid values and unknown
+availability. See [field-level matrix diagnostics](CAPABILITY_MATRIX.md).
+No new device queries, retry loops, credential access, control or inferred
+channel labels are introduced.
