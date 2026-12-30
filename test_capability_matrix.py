@@ -141,6 +141,40 @@ class MatrixTests(unittest.TestCase):
             bad=copy.deepcopy(report);edit(bad["devices"][0])
             with self.assertRaises(c.MatrixError):c.aggregate([bad],config("private-a","private-b"))
 
+    def test_receipt_reconciliation_metadata_and_legacy_reasons(self):
+        row=record("switch-a",status="unknown",channels={"2:1":None,"3:1":None})
+        row["read_diagnostic_counts"]={"provider_channel_read_error":2}
+        row["provider_failure_reasons"]={"reported_timeout":2}
+        row["field_diagnostics"]={
+            "switch_channel:2:1":{"status":"provider_channel_read_error","provider_reason":"reported_timeout"},
+            "switch_channel:3:1":{"status":"provider_channel_read_error","provider_reason":"reported_timeout"}}
+        legacy=record("legacy-b",status="unknown",values=False)
+        legacy["read_diagnostic_counts"]={"provider_channel_read_error":1}
+        legacy["provider_failure_reasons"]={"unclassified":1}
+        sensor={"id":"sensor-c","kind":"sensor","status":"reported",
+                "detected_operations":[],"currently_verified_operations":[],
+                "read_observation":{"state":"measurement","attributes":{"gateway_indicator_code":True}},
+                "read_diagnostic_counts":{"valid_property_value":1,"missing_or_ambiguous_property":1},
+                "field_diagnostics":{"gateway_indicator_code":{"status":"valid_property_value"},
+                    "illumination_lux":{"status":"missing_or_ambiguous_property","detail":"public_readable_property_not_declared"}}}
+        unspecified={"id":"sensor-d","kind":"sensor","status":"unknown",
+                     "detected_operations":[],"currently_verified_operations":[],
+                     "read_diagnostic_counts":{"provider_property_read_error":1,"unverified_numeric_metadata":1}}
+        out=c.aggregate([page([row,legacy,sensor,unspecified])])
+        d=out["receipt_reconciliation"]
+        self.assertEqual(d["counted_diagnostics_total"],7)
+        self.assertEqual(d["channel_receipts_total"],3)
+        self.assertEqual(d["property_receipts_total"],2)
+        self.assertEqual(d["metadata_exclusions"]["total"],2)
+        self.assertEqual(d["metadata_exclusions"]["missing_or_ambiguous_property"],1)
+        self.assertEqual(d["provider_errors_total"],4)
+        self.assertEqual(d["provider_errors_with_reason"],3)
+        self.assertEqual(d["provider_errors_without_reason"],1)
+        self.assertEqual(d["provider_reasons_by_scope"],{"channel":{"reported_timeout":2},"property":{},"unattributed":{"unclassified":1}})
+        self.assertEqual(out["provider_failure_reason_attribution_counts"],{"channel":2,"property":0,"unattributed":1})
+        self.assertEqual(sum(g["receipt_reconciliation"]["counted_diagnostics_total"] for g in out["groups"]),7)
+        self.assertNotIn("sensor-c",json.dumps(out))
+
     def test_partial_and_gaps_must_not_be_complete(self):
         a=page([record("a")],offset=0,total=3,limit=1)
         b=page([record("b")],offset=2,total=3,limit=1)

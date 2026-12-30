@@ -118,6 +118,23 @@ values, identifiers, error text or device names.
   `property_receipt_counts` uses the same disjoint buckets for ordinary property
   receipts; metadata rejections are separate and not attempted reads. Both
   summaries appear per group and globally.
+- `receipt_reconciliation` (aggregate and per group) explicitly accounts for
+  **recorded diagnostics**, not all possible MIoT capabilities:
+  `counted_diagnostics_total = channel_receipts_total + property_receipts_total
+  + metadata_exclusions.total`. Metadata exclusions include
+  `missing_or_ambiguous_property`, `unverified_numeric_metadata`,
+  `unverified_enum_metadata` and `unverified_appliance_metadata`; they are
+  excluded from `property_receipt_counts.total` and its missing/error buckets.
+  They are not failed provider reads. For example 4 blocked metadata checks
+  plus 2 returned property receipts are 6 recorded diagnostics, not 6 property
+  requests.
+- In the same section, `provider_errors_total = provider_errors_with_reason +
+  provider_errors_without_reason`. The latter covers older evidence without
+  secondary reason counts, not a classified timeout.
+  `provider_reasons_by_scope` splits reported reason counts by exact channel,
+  exact property, and unattributed (legacy/general field), retaining each
+  recognized reason. A returned `unclassified` reason differs from an absent
+  secondary reason; unattributed is not presumed to be channel failure.
 - `provider_failure_reason_attribution_counts`: channel/property/unattributed
   totals reconcile with the all-error reason count; older pages and general
   properties without per-field evidence remain unattributed.
@@ -129,6 +146,21 @@ values, identifiers, error text or device names.
 
 旧审计数据可继续使用，不重新访问上游、不补造字段归因。新字段必须与本设备的计数
 及已保留的类型化状态一致；无法验证的字段诊断不应被计作有效证据。
+
+## 🏡 全量只读验收 / Full enrolled-scope verification
+
+Use a separate private directory per household and **one uninterrupted sweep**
+per directory. Start at offset 0, follow `next_offset` once per page, verify
+both completion flags and `audited_devices == enrolled_total`. Use existing
+authorized loopback readers, bounded pages (1–5 devices), no extra retries
+for unknown values. If the enrollment changes midway, retain the partial
+snapshot separately; do not splice surveys. Report only aggregates, including
+status/read reasons, channel and property receipt buckets, metadata exclusions,
+provider reasons by scope, without_reason count, and the remaining
+unattributed count; retain the original pages privately. Differences from a
+previous survey may reflect provider availability or inventory changes, not
+proof that a fault is repaired. A successful complete sweep can still return 1
+if any device did not report. No control, permission change or credential export.
 
 ## 🧪 本地测试 / Verification
 

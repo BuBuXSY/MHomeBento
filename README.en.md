@@ -83,7 +83,7 @@ The goal is broad daily terminal/MCP utility for authorized appliances. Inventor
 |:--|:--|
 | 🔍 Compatibility and diagnostics | Read-only gateway indicator/illuminance candidates, exact specifications and anonymized provider failure categories; continue model-specific verification |
 | 📊 [Model/property capability matrix](CAPABILITY_MATRIX.md) | Offline counts for reported, unsampled, candidate, detected and currently permitted capabilities without device identifiers |
-| 🧭 [Exact read diagnostics](CAPABILITY_MATRIX.md) | Separate public-spec absence, missing/null/invalid values, exact channel timeouts and directory availability without extra reads or inferred faults |
+| 🧭 [Exact read diagnostics](CAPABILITY_MATRIX.md) | Separate public-spec exclusions, typed receipts, exact channel timeouts and directory availability; reconcile counted diagnostics and full enrolled-scope read-only surveys without extra reads or inferred faults |
 | 🎛️ [Low-risk control acceptance](CONTROL_ACCEPTANCE.md) | Local preview, one owner-confirmed ordinary light/fan power action, fresh readback and owner App/physical comparison; no community cloud writes |
 | 📜 [Local event history](EVENT_HISTORY.md) / [Scene editing](SCENE_PREVIEW.md) | Bounded foreground watcher review, private anonymized archive/emoji summary and offline fixed light/fan scene add/replace/remove proposals; no cloud pushes or execution |
 | 🧩 [Official capability roadmap](OFFICIAL_CAPABILITIES.md) | Evidence, gaps and acceptance gates for pairing, sharing, firmware, scenes, consumables and product-specific features |
