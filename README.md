@@ -71,6 +71,24 @@ python3 mhome.py --token-file ./demo-config/read.token menu
 | 🪶 [可选 HA Lite](LITE_BACKEND.md) | 🔒 [安全设计](SECURITY.md) |
 | 🤖 [Muse MCP 示例](examples/muse-code.json) | 📜 [版本演进](CHANGELOG.md) |
 
+## 🧺 设备能力扩展 · 只读试用
+
+| 新增候选类别 | 已验证公开规格所允许的读取字段（因型号而异） |
+|:--|:--|
+| 🧺 晾衣机 | 原始状态码、故障码、位置码、剩余分钟 |
+| 🐾 宠物饮水机 | 原始故障/模式码、滤芯剩余天数 |
+| 💧 饮水机 | 原始状态/故障码、当前/目标温度、滤芯寿命百分比 |
+
+这些设备在独立社区路线中仅作为传感器登记；**不开放加热、出水、升降、UV、喂食或任何云写入**。位置和故障码保留原始编码，不自行解释成开关或安全结论。每次读数仍核对精确公开 MIoT 的服务、属性、SIID/PIID、格式、单位、范围及枚举集合。
+
+📊 新的本地进度与匿名属性错误汇总（不增加网络请求）：
+
+```sh
+python3 mhome.py --token-file /private/read.token --json audit --batch --limit 5 --progress
+```
+
+进度只在 stderr 输出；stdout 仍是完整 JSON。新增 `read_diagnostic_totals` 分类统计，区分缺字段、空值、上游读取失败和非法数值；有效部分读数不代表全功能正常。详见 [社区诊断文档](COMMUNITY_CLOUD.md)。
+
 ## 🎯 迈向 1.0.0
 
 当前 **0.11.0** 是试用阶段。优先完善剩余未知/不可用回执的型号诊断、真实设备与 App 对照、查询耗时和恢复验证、低风险控制闭环，以及四平台真实部署。不把模拟、CI 或 MCP 连通性当成真实设备控制验收。现有只读模式与安全护栏始终保留。

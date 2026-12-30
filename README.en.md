@@ -59,6 +59,22 @@ python3 mhome.py --token-file ./demo-config/read.token menu
 | 🪶 [Optional HA Lite](LITE_BACKEND.md) | 🔐 [Security](SECURITY.md) |
 | 🤖 [Muse example](examples/muse-code.json) | 📜 [Changelog](CHANGELOG.md) |
 
+## 🧺 Expanded appliance telemetry (read-only pilot)
+
+| New directory candidate | Verified public-spec observations, model-dependent |
+|:--|:--|
+| 🧺 Clothes airer | Raw status/fault/position codes, remaining minutes |
+| 🐾 Pet drinking fountain | Raw fault/mode codes, filter remaining days |
+| 💧 Water dispenser | Raw status/fault codes, current/target temperature, filter life percentage |
+
+These are sensor-only community candidates, **not motor, UV, heating, dispensing, feeding or cloud write controls**. Exact public service/property, SIID/PIID, type, range, unit and enum checks are required. Raw codes are not inferred as physical state or safety.
+
+```sh
+python3 mhome.py --token-file /private/read.token --json audit --batch --limit 5 --progress
+```
+
+Progress goes to stderr; stdout remains JSON. `read_diagnostic_totals` aggregates missing/null/failed/invalid typed receipts without raw error strings. No additional network request is needed. See [community diagnostics](COMMUNITY_CLOUD.md).
+
 ## 🎯 Road to 1.0
 
 Version **0.11.0** is a pilot. Focus on exact model diagnostics for unknown/unavailable devices, app-state parity, measured latency, recovery, low-risk control acceptance and real cross-platform deployments. CI and simulated MCP tests do not establish physical appliance compatibility.
