@@ -204,3 +204,5 @@ Original MHomeBento source: MIT. Optional separately installed third-party progr
 🐾 **Pilot diagnostics:** use wizard `--port 9272` for a second household's exact loopback Host/Origin; coverage groups unsupported categories and models; audit reports read-only diagnostic reasons. See [community onboarding](COMMUNITY_CLOUD.md).
 
 ⚙️ [Native startup templates](STARTUP.md): owner-reviewed user-level configuration for macOS, Linux and Windows; no automatic activation or elevated service. OpenWrt retains unprivileged foreground setup.
+
+- 📊 Expanded independent read-only directory candidates (switch/outlet, night-light, occupancy/contact/motion sensors, TV) and bounded audit stage timings; actual device support remains unverified. See [community guide](COMMUNITY_CLOUD.md).

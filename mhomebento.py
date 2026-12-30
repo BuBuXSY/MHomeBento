@@ -21,7 +21,7 @@ from private_files import PrivateFileError, verify_private, private_directory, w
 VERSION = "0.11.0"
 MAX_BODY = 65536
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
-DOMAINS = {"light", "fan", "climate", "sensor", "binary_sensor", "vacuum", "cover", "humidifier", "media_player", "air_purifier"}
+DOMAINS = {"light", "fan", "climate", "sensor", "binary_sensor", "vacuum", "cover", "humidifier", "media_player", "air_purifier", "switch"}
 ATTRS = {"brightness", "percentage", "temperature", "current_temperature",
          "temperature_unit", "unit_of_measurement", "hvac_modes", "min_temp", "max_temp",
          "supported_color_modes", "supported_features", "battery_level", "current_position",
@@ -29,7 +29,7 @@ ATTRS = {"brightness", "percentage", "temperature", "current_temperature",
          "percentage_step", "speed_count", "pm25", "pm10", "filter_life", "filter_life_remaining"}
 OPS = {"light": {"power", "brightness", "color_temperature"}, "fan": {"power", "percentage"},
        "climate": {"cool_temperature"}, "sensor": set(), "binary_sensor": set(),
-       "vacuum": {"vacuum_start","vacuum_pause","vacuum_dock"}, "cover": set(), "humidifier": set(), "media_player": set(), "air_purifier": set()}
+       "vacuum": {"vacuum_start","vacuum_pause","vacuum_dock"}, "cover": set(), "humidifier": set(), "media_player": set(), "air_purifier": set(), "switch": set()}
 ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
 class Rejected(Exception):

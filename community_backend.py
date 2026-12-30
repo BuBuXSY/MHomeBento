@@ -13,14 +13,21 @@ import os
 import re
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 from private_files import verify_private
-from cloud_bridge import DID, MODEL, CATEGORIES, BridgeError
+from cloud_bridge import DID, MODEL, CATEGORIES as LEGACY_CATEGORIES, BridgeError
 
 PROVIDER_VERSION = "5.0.0"
 SPEC = re.compile(r"^urn:miot-spec-v2:device:([a-z0-9-]+):[A-Za-z0-9_.:-]{1,200}$")
 HOME = re.compile(r"^[A-Za-z0-9_.:-]{1,120}$")
+# New categories are independent-community read-only candidates, not legacy
+# or HA control grants. A supported directory row may still be event-only.
+CATEGORIES = {**LEGACY_CATEGORIES, "switch":"switch", "outlet":"switch",
+              "night-light":"light", "occupancy-sensor":"binary_sensor",
+              "magnet-sensor":"binary_sensor", "motion-sensor":"binary_sensor",
+              "television":"media_player"}
 # Only these provider methods are accessible. No generic RPC or authentication.
 TOOLS = {
     "list_homes": set(),
@@ -36,19 +43,26 @@ PROPS = {
     "vacuum": ("battery-level",),
     "cover": ("current-position",),
     "humidifier": ("on", "relative-humidity"),
-    "media_player": ("on",),
+    "media_player": ("on", "volume", "playing-state", "mute"),
+    "switch": ("on",),
+    "binary_sensor": ("battery-level", "contact-state", "occupancy-status", "occupancy-state", "motion-state"),
 }
 METRICS = {
     "temperature": "temperature", "relative-humidity": "humidity",
     "battery-level": "battery_level", "pm2.5-density": "pm25",
     "brightness":"brightness_percent", "current-position":"position_percent",
-    "target-temperature":"target_temperature", "color-temperature":"color_temperature_kelvin",
+    "target-temperature":"target_temperature", "color-temperature":"color_temperature_kelvin", "volume":"volume_percent",
 }
 MAX_RESULT = 512 * 1024
 METRIC_UNITS = {"temperature":{"celsius","°C"},"relative-humidity":{"percentage","%"},
                 "battery-level":{"percentage","%"},"pm2.5-density":{"ug/m3","µg/m³"},
                 "brightness":{"percentage","%"},"current-position":{"percentage","%"},
-                "target-temperature":{"celsius","°C"},"color-temperature":{"kelvin","K"}}
+                "target-temperature":{"celsius","°C"},"color-temperature":{"kelvin","K"},"volume":{"percentage","%"}}
+
+# Enum codes retain the exact public property meaning. Do not guess that an
+# integer 0/1 represents open/closed, presence/absence or playback on/off.
+ENUM_FIELDS={"contact-state":"contact_state_code", "occupancy-status":"occupancy_state_code",
+             "motion-state":"motion_state_code", "playing-state":"playing_state_code", "occupancy-state":"occupancy_raw_state_code"}
 
 @lru_cache(maxsize=128)
 def public_spec_metadata(urn):
@@ -71,6 +85,22 @@ def public_numeric_metadata(urn, prop, key):
         return None
     unit = source.get("unit")
     return unit if isinstance(unit,str) and unit in METRIC_UNITS.get(key,set()) else None
+
+
+def public_enum_values(urn, prop, key):
+    method=prop["method"]
+    hits=[x for x in public_spec_metadata(urn) if x["siid"]==method["siid"] and x["piid"]==method["piid"] and x["property"]==key]
+    if len(hits)!=1:return None
+    source=hits[0]; fmt=source.get("format")
+    if not isinstance(fmt,str) or not (fmt==prop.get("type") or (prop.get("type") in {"int","uint"} and fmt.startswith(prop["type"]))):return None
+    if fmt=="bool" and prop.get("type")=="bool":return frozenset({False,True})
+    def codes(rows):
+        if not isinstance(rows,list) or not 1<=len(rows)<=32:return None
+        values=[r.get("value") if isinstance(r,dict) else None for r in rows]
+        if any(type(v) is not int or not -65536<=v<=65535 for v in values) or len(set(values))!=len(values):return None
+        return frozenset(values)
+    expected=codes(source.get("values"));actual=codes(prop.get("value-list"))
+    return expected if expected and expected==actual else None
 
 
 def safe_label(value, fallback):
@@ -252,24 +282,37 @@ class MijiaProvider:
         import anyio
         params = StdioServerParameters(command=str(self.exe), args=["mcp", "-p", str(self.auth.absolute())],
                                        cwd=str(self.state.absolute()), env={"MIJIA_LOG_LEVEL":"ERROR"})
+        timings={"session_ms":0,"directory_ms":0,"spec_ms":0,"property_ms":0,"local_validation_ms":0}
+        started=time.monotonic()
+        buckets={"list_devices":"directory_ms","list_homes":"directory_ms","get_device_spec":"spec_ms","get_device_properties":"property_ms"}
+        def elapsed(t):return max(0,round((time.monotonic()-t)*1000))
         try:
             with open(os.devnull, "w") as err, anyio.fail_after(timeout):
                 async with stdio_client(params, errlog=err) as (read, write):
                     async with ClientSession(read, write) as session:
                         await session.initialize()
                         listed = await session.list_tools()
+                        timings["session_ms"]=elapsed(started)
                         result = None
                         while True:
+                            tick=time.monotonic()
                             try:
                                 name, args = steps.send(result)
                             except StopIteration as done:
-                                return done.value
+                                timings["local_validation_ms"]+=elapsed(tick)
+                                value=done.value
+                                if isinstance(value,dict) and isinstance(value.get("read_diagnostics"),dict):
+                                    value["read_diagnostics"]["timing_ms"]={**timings,"total_ms":elapsed(started)}
+                                return value
+                            timings["local_validation_ms"]+=elapsed(tick)
                             self._validate_call(name, args)
                             self._private()
                             matches = [t for t in listed.tools if t.name == name]
                             if len(matches) != 1 or not set(args) <= set(matches[0].inputSchema.get("properties", {})):
                                 raise BridgeError("Expected provider tool contract changed")
+                            tick=time.monotonic()
                             result = decode_json_result(await session.call_tool(name, args))
+                            timings[buckets[name]]+=elapsed(tick)
         finally:
             steps.close()
 
@@ -331,12 +374,13 @@ class MijiaProvider:
         if not matched or any(matched[k] != d[k] for k in ("model","spec_type","category","kind")):
             raise BridgeError("Community provider device no longer matches exact enrollment")
         if not matched["_online"]:
-            return {"state":"unavailable","attributes":{}}
+            return {"state":"unavailable","attributes":{},"read_diagnostics":{"reason":"unavailable_or_query_failed","counts":{}}}
         spec = (yield "get_device_spec", {"spec_type":d["spec_type"]})
         if not isinstance(spec, dict) or spec.get("spec_type") != d["spec_type"] or not isinstance(spec.get("properties"), list):
             raise BridgeError("Provider specification identity not verified")
         entries = spec["properties"]
         verified = {}
+        enum_values = {}
         failures = Counter()
         public_fetch_failed = False
         for key in PROPS[d["kind"]]:
@@ -353,8 +397,15 @@ class MijiaProvider:
             method = prop["method"]
             if any(type(method.get(k)) is not int or method[k] <= 0 for k in ("siid","piid")):
                 continue
-            if key == "on" and prop.get("type") == "bool":
+            if key in {"on","mute"} and prop.get("type") == "bool":
                 verified[key] = prop
+            elif key in ENUM_FIELDS and prop.get("type") in {"int","uint","bool"}:
+                try: codes=public_enum_values(d["spec_type"],prop,key) if not public_fetch_failed else None
+                except (OSError,ValueError,TypeError,KeyError,AttributeError):
+                    codes=None;public_fetch_failed=True
+                if codes:
+                    verified[key]=prop;enum_values[key]=codes
+                else:failures["unverified_enum_metadata"]+=1
             # v5.0.0 omits units in flattened specs. Never infer them from
             # the name: match explicit metadata or the exact public tuple.
             elif key in METRICS and prop.get("type") in ("int","uint","float"):
@@ -382,7 +433,11 @@ class MijiaProvider:
         attributes = {}
         for key, prop in verified.items():
             v = props.get(key)
-            if key in METRICS and type(v) in (int,float):
+            if key in enum_values and type(v) is (bool if prop.get("type")=="bool" else int) and v in enum_values[key]:
+                attributes[ENUM_FIELDS[key]]=v
+            elif key=="mute" and type(v) is bool:
+                attributes["muted"]=v
+            elif key in METRICS and type(v) in (int,float):
                 try:
                     if math.isfinite(v) and prop["range"][0] <= v <= prop["range"][1]:
                         attributes[METRICS[key]] = v
