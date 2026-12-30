@@ -87,6 +87,48 @@ DIAGNOSTIC_COUNTS={"missing_or_ambiguous_property","unverified_numeric_metadata"
                    "unverified_appliance_metadata","valid_property_value","missing_property_value",
                    "null_property_value","provider_property_read_error","invalid_property_value"}
 
+READ_REASONS={"reported","no_verified_property","no_valid_value","unavailable_or_query_failed",
+              "directory_reported_offline","directory_online_unknown"}
+FIELD_DETAIL={
+    "missing_or_ambiguous_property":{"public_readable_property_not_declared","public_property_ambiguous",
+                                      "provider_alias_missing","provider_alias_ambiguous"},
+    "unverified_appliance_metadata":{"public_spec_unavailable"},
+}
+CHANNEL_DIAGNOSTICS=frozenset(k for k in DIAGNOSTIC_COUNTS if "_channel_" in k)
+PROPERTY_DIAGNOSTICS=frozenset(k for k in DIAGNOSTIC_COUNTS if k not in CHANNEL_DIAGNOSTICS)
+PROVIDER_ERROR_FIELDS={"provider_property_read_error","provider_channel_read_error"}
+
+def checked_field_diagnostics(raw,counts,reasons,kind):
+    """Only finite typed evidence from the exact current read; all counts
+    must reconcile. None denotes invalid or unrecognized payload, not success."""
+    from collections import Counter
+    try:
+        from community_backend import APPLIANCE_FIELDS,PROVIDER_FAILURE_REASONS
+    except ImportError:
+        return None
+    if not isinstance(raw,dict) or not 1<=len(raw)<=10:return None
+    actual=Counter();actual_reasons=Counter()
+    for field,entry in raw.items():
+        if not isinstance(field,str) or not isinstance(entry,dict):return None
+        channel=re.fullmatch(r"switch_channel:[1-9][0-9]{0,4}:[1-9][0-9]{0,4}",field)
+        if not (channel and kind=="switch" or field in APPLIANCE_FIELDS and kind=="sensor"):return None
+        if channel and any(int(v)>65535 for v in field.split(":")[1:]):return None
+        status=entry.get("status")
+        if not isinstance(status,str) or status not in (CHANNEL_DIAGNOSTICS if channel else PROPERTY_DIAGNOSTICS):return None
+        if set(entry)-{"status","detail","provider_reason"}:return None
+        if "detail" in entry:
+            detail=entry["detail"]
+            if not isinstance(detail,str) or detail not in FIELD_DETAIL.get(status,set()):return None
+        if status in PROVIDER_ERROR_FIELDS:
+            reason=entry.get("provider_reason")
+            if not isinstance(reason,str) or reason not in PROVIDER_FAILURE_REASONS:return None
+            actual_reasons[reason]+=1
+        elif "provider_reason" in entry:return None
+        actual[status]+=1
+    if dict(actual)!={k:v for k,v in counts.items() if v} or dict(actual_reasons)!=reasons:return None
+    return raw
+
+
 def audit_values(observed):
     """Optional private local numeric/boolean observations, never arbitrary
     strings or raw provider output. Do not share this output without review."""
@@ -117,7 +159,7 @@ def audit_record(row, data, *, values=False):
         raise LinkError("Unexpected compatibility response")
     result["status"]=data["read_status"]
     diagnostic=data.get("read_diagnostics")
-    if isinstance(diagnostic,dict) and diagnostic.get("reason") in {"reported","no_verified_property","no_valid_value","unavailable_or_query_failed"}:
+    if isinstance(diagnostic,dict) and diagnostic.get("reason") in READ_REASONS:
         result["read_reason"]=diagnostic["reason"]
         raw_counts=diagnostic.get("counts",{})
         if isinstance(raw_counts,dict):result["read_diagnostic_counts"]={k:v for k,v in raw_counts.items() if k in DIAGNOSTIC_COUNTS and type(v) is int and 0<=v<=10}
@@ -133,6 +175,10 @@ def audit_record(row, data, *, values=False):
             # An inconsistent response cannot add phantom error reasons.
             if reasons and sum(reasons.values())==errors:
                 result["provider_failure_reasons"]=reasons
+        if "field_diagnostics" in diagnostic:
+            fields=checked_field_diagnostics(diagnostic["field_diagnostics"],result.get("read_diagnostic_counts",{}),
+                result.get("provider_failure_reasons",{}),result["kind"])
+            if fields is not None:result["field_diagnostics"]=fields
         timing=diagnostic.get("timing_ms")
         if isinstance(timing,dict):result["provider_timing_ms"]=audit_timing(timing)
     for field in ("detected_operations","currently_verified_operations"):
@@ -270,6 +316,11 @@ def audit(link, offset=0, limit=5, room=None, *, batch=False, values=False, prog
         for key,value in row.get("provider_failure_reasons",{}).items():
             reason_totals[key]=reason_totals.get(key,0)+value
     report["provider_failure_reason_totals"]=reason_totals
+    report["read_reason_totals"]={}
+    for row in report["devices"]:
+        reason=row.get("read_reason")
+        if reason is not None:
+            report["read_reason_totals"][reason]=report["read_reason_totals"].get(reason,0)+1
     report.update(status="page_checked", counts=counts, elapsed_ms=max(0,round((time.monotonic()-audit_started)*1000)),
                   all_page_reported=bool(report["devices"]) and counts["reported"]==len(report["devices"]),
                   note="State and capability reports only. Read-token permissions are not owner control permissions. Compare against the Mi Home app; unlisted devices and physical actions are not verified.")

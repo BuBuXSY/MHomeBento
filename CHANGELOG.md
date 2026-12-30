@@ -1,6 +1,7 @@
 # 📝 Changelog
 
 ## 0.11.0
+- Field-level read diagnostics for validated appliance properties and exact multichannel switch tuples, separate missing/null/invalid/error receipts, provider reason attribution, and directory-reported offline vs unknown availability. Public undeclared readable fields remain unqueried; older audit evidence stays unattributed rather than guessed. No extra upstream calls, retries, or control.
 - Add sensor-only gateway indicator code/illumination candidates with exact public tuple/type/range checks; classify only bounded recognized provider failure envelopes/codes, keep unknown failures unclassified and never infer physical state. No new calls, retries, network credentials or gateway control.
 - App-parity work: offline model/property capability matrix separates observed/unsampled, candidate/detected and current role permissions; optional owner-private model grouping, no additional requests or physical-control inference.
 - Owner-only ordinary light/fan power pilot: local preview, existing manual single-action path, explicit TTY confirmation, fresh gateway readback and separately attributed owner physical/App observations. No new MCP write tools, cloud writes or auto-retry.

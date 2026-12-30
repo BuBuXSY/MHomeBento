@@ -100,6 +100,36 @@ and 2 for invalid/unreadable/inconsistent input. No exit code is a release gate
 or proof of MIoT App parity. JSON is aggregate only, with no names, IDs, room
 labels, raw provider responses, actual values, token paths or credentials.
 
+## 🧭 字段级诊断 / Field-level diagnostics
+
+New audit pages keep fixed `field_diagnostics` outcomes for sensor-only
+appliance properties and validated switch channels. The matrix exports only
+counts by public property or exact `switch_channel:SIID:PIID`, never observed
+values, identifiers, error text or device names.
+
+- `field_detail_counts`: `public_readable_property_not_declared` means the
+  exact current public specification does not advertise that approved readable
+  service/property, not proof of absent hardware. `public_property_ambiguous`,
+  `provider_alias_missing`, `provider_alias_ambiguous`, and
+  `public_spec_unavailable` describe separate metadata checks. An unverified
+  property is **not requested**.
+- `channel_receipt_counts`: total equals valid + missing + null + invalid
+  + provider_error. A null/missing channel is not automatically a timeout.
+  `property_receipt_counts` uses the same disjoint buckets for ordinary property
+  receipts; metadata rejections are separate and not attempted reads. Both
+  summaries appear per group and globally.
+- `provider_failure_reason_attribution_counts`: channel/property/unattributed
+  totals reconcile with the all-error reason count; older pages and general
+  properties without per-field evidence remain unattributed.
+- `read_reason_counts`: `directory_reported_offline` means the fresh provider
+  directory explicitly returned false, `directory_online_unknown` means no
+  verified boolean, and `unavailable_or_query_failed` remains unresolved.
+  None proves an appliance is physically offline; unavailable observations are
+  not counted as sampled values.
+
+旧审计数据可继续使用，不重新访问上游、不补造字段归因。新字段必须与本设备的计数
+及已保留的类型化状态一致；无法验证的字段诊断不应被计作有效证据。
+
 ## 🧪 本地测试 / Verification
 
 `python -m unittest -v test_capability_matrix` exercises real demo HTTP MCP

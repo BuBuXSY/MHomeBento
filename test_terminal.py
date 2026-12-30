@@ -180,9 +180,13 @@ class TerminalTests(unittest.TestCase):
                   kind="sensor",category="gateway",spec_type="urn:miot-spec-v2:device:gateway:0000A019:lumi-mgl03:1")
         states=[{"state":"unknown","attributes":{"switch_channel_states":{"2:1":None,"3:1":None}},
                  "read_diagnostics":{"reason":"no_valid_value","counts":{"provider_channel_read_error":2},
-                 "provider_failure_reasons":{"reported_timeout":1,"reported_property_unreadable":1}}},
+                 "provider_failure_reasons":{"reported_timeout":1,"reported_property_unreadable":1},
+                 "field_diagnostics":{"switch_channel:2:1":{"status":"provider_channel_read_error","provider_reason":"reported_timeout"},
+                                      "switch_channel:3:1":{"status":"provider_channel_read_error","provider_reason":"reported_property_unreadable"}}}},
                 {"state":"measurement","attributes":{"gateway_indicator_code":1},
-                 "read_diagnostics":{"reason":"reported","counts":{"valid_property_value":1},"provider_failure_reasons":{}}}]
+                 "read_diagnostics":{"reason":"reported","counts":{"valid_property_value":1,"missing_or_ambiguous_property":1},"provider_failure_reasons":{},
+                 "field_diagnostics":{"gateway_indicator_code":{"status":"valid_property_value"},
+                                      "illumination_lux":{"status":"missing_or_ambiguous_property","detail":"public_readable_property_not_declared"}}}}]
         config={"backend":"community_cloud","experimental_mi_home":True,"allow_writes":False,"allowed_hosts":[self.host],
                 "read_token_file":"read.token","devices":[row,gate],"clients":[]}
         with unittest.mock.patch.object(c,"MijiaProvider") as cls:
@@ -194,6 +198,14 @@ class TerminalTests(unittest.TestCase):
             report=json.loads(r.stdout)
             self.assertEqual(report["provider_failure_reason_totals"],{"reported_timeout":1,"reported_property_unreadable":1})
             self.assertEqual(report["devices"][1]["read_observation"]["attributes"],{"gateway_indicator_code":1})
+            self.assertEqual(report["read_reason_totals"],{"reported":1,"no_valid_value":1})
+            self.assertEqual(report["devices"][0]["field_diagnostics"]["switch_channel:2:1"]["provider_reason"],"reported_timeout")
+            self.assertEqual(report["devices"][1]["field_diagnostics"]["illumination_lux"]["detail"],"public_readable_property_not_declared")
+            import capability_matrix as matrix
+            out=matrix.aggregate([report],config)
+            self.assertEqual(out["provider_failure_reason_attribution_counts"],{"channel":2,"property":0,"unattributed":0})
+            gateway=next(g for g in out["groups"] if g["category"]=="gateway")
+            self.assertEqual(gateway["properties"]["illumination_lux"]["field_detail_counts"],{"public_readable_property_not_declared":1})
             self.assertEqual(report["counts"]["unknown"],1)
             self.assertEqual(report["counts"]["reported"],1)
             self.assertEqual(report["control_commands_sent"],0)

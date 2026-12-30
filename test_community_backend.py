@@ -116,6 +116,14 @@ class CommunityTests(unittest.TestCase):
         self.assertEqual(p.read(candidate_rows([LIGHT],HOME)[0])["state"],"unavailable")
         self.assertEqual(p.call.call_count,1)
 
+    def test_directory_availability_reason_does_not_infer_physical_state(self):
+        for raw,reason in [(False,"directory_reported_offline"),(None,"directory_online_unknown"),("false","directory_online_unknown")]:
+            p=self.provider([[dict(LIGHT,isOnline=raw)]])
+            r=p.read(candidate_rows([LIGHT],HOME)[0])
+            self.assertEqual(r["state"],"unavailable")
+            self.assertEqual(r["read_diagnostics"]["reason"],reason)
+            self.assertEqual(p.call.call_count,1)
+
     def test_unsupported_ownership_not_inferred_and_write_rejected(self):
         p=self.provider([])
         d=candidate_rows([LIGHT],HOME)[0]
@@ -276,6 +284,36 @@ class CommunityTests(unittest.TestCase):
         router=dict(LIGHT,spec_type="urn:miot-spec-v2:device:router:0000A036:public:1")
         self.assertEqual(candidate_rows([router],HOME),[])
 
+    def test_public_gateway_hub1_and_lonink_absence_is_not_timeout(self):
+        for model,service,sid,indicator in [("xiaomi-hub1","indicator-light",3,True),("qdhkl-lonink","gateway",2,None)]:
+            urn="urn:miot-spec-v2:device:gateway:0000A019:"+model+":1"
+            row=dict(LIGHT,spec_type=urn)
+            flat={"name":"on","type":"bool","rw":"rw","method":{"siid":sid,"piid":1}}
+            pub={"service":service,"property":"on","siid":sid,"piid":1,"format":"bool"}
+            replies=[[row],{"spec_type":urn,"properties":[flat]}]
+            if indicator is not None:replies.append({"on":indicator})
+            p=self.provider(replies)
+            with patch("community_backend.public_spec_metadata",return_value=[pub]):
+                result=p.read(candidate_rows([row],HOME)[0])
+            diagnostics=result["read_diagnostics"]
+            self.assertEqual(diagnostics["field_diagnostics"]["illumination_lux"],
+                {"status":"missing_or_ambiguous_property","detail":"public_readable_property_not_declared"})
+            if indicator is not None:
+                self.assertEqual(result["attributes"],{"gateway_indicator_code":True})
+                self.assertEqual(diagnostics["field_diagnostics"]["gateway_indicator_code"],{"status":"valid_property_value"})
+                self.assertEqual(p.call.call_count,3)
+            else:
+                self.assertEqual(result["state"],"unknown")
+                self.assertEqual(diagnostics["field_diagnostics"]["gateway_indicator_code"]["detail"],"public_readable_property_not_declared")
+                self.assertEqual(p.call.call_count,2)
+            self.assertEqual(diagnostics["provider_failure_reasons"],{})
+        p=self.provider([[row],{"spec_type":urn,"properties":[flat]}])
+        with patch("community_backend.public_spec_metadata",side_effect=OSError("PRIVATE")):
+            result=p.read(candidate_rows([row],HOME)[0])
+        self.assertEqual(result["read_diagnostics"]["counts"],{"unverified_appliance_metadata":2})
+        self.assertTrue(all(d["detail"]=="public_spec_unavailable" for d in result["read_diagnostics"]["field_diagnostics"].values()))
+        self.assertNotIn("PRIVATE",json.dumps(result));self.assertEqual(p.call.call_count,2)
+
     def test_gateway_exact_mgl03_vendor_collision_never_read(self):
         urn="urn:miot-spec-v2:device:gateway:0000A019:lumi-mgl03:1"
         row=dict(LIGHT,spec_type=urn)
@@ -326,6 +364,10 @@ class CommunityTests(unittest.TestCase):
         self.assertEqual(result["read_diagnostics"]["counts"]["provider_channel_read_error"],1)
         self.assertEqual(result["read_diagnostics"]["counts"]["null_channel_value"],1)
         self.assertEqual(result["read_diagnostics"]["counts"]["missing_channel_value"],1)
+        self.assertEqual(result["read_diagnostics"]["field_diagnostics"],{
+            "switch_channel:2:1":{"status":"provider_channel_read_error","provider_reason":"unclassified"},
+            "switch_channel:3:1":{"status":"null_channel_value"},
+            "switch_channel:4:1":{"status":"missing_channel_value"}})
         self.assertNotIn("PRIVATE DEVICE DETAIL",json.dumps(result))
         for invalid in [props[:2], [props[0],dict(props[1],name="on-2"),props[2]],
                         [props[0],dict(props[1],method={"siid":4,"piid":1}),props[2]],

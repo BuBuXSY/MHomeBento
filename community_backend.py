@@ -223,8 +223,12 @@ def classify_provider_failure(value, name, key):
 def record_value_diagnostic(props,key,valid,counts,reasons,name):
     status=value_diagnostic(props,key,valid)
     counts[status]+=1
+    observation={"status":status}
     if status=="provider_property_read_error":
-        reasons[classify_provider_failure(props[key],name,key)]+=1
+        reason=classify_provider_failure(props[key],name,key)
+        reasons[reason]+=1
+        observation["provider_reason"]=reason
+    return observation
 
 
 def value_diagnostic(props, key, valid):
@@ -243,8 +247,19 @@ def appliance_contract(urn, entries, category):
     """
     rules=APPLIANCE_RULES[category]
     public=public_spec_metadata(urn)
-    verified={};counts=Counter()
+    verified={};counts=Counter();fields={}
+    def reject(field,status,detail=None):
+        counts[status]+=1
+        fields[field]={"status":status}
+        if detail:fields[field]["detail"]=detail
     for key,(service,kind,field,unit) in rules.items():
+        # The public specification can establish a property is absent from
+        # its readable contract, not that the actual appliance lacks hardware.
+        exact=[x for x in public if x.get("service")==service and x.get("property")==key]
+        if not exact:
+            reject(field,"missing_or_ambiguous_property","public_readable_property_not_declared");continue
+        if len(exact)!=1:
+            reject(field,"missing_or_ambiguous_property","public_property_ambiguous");continue
         related=[p for p in entries if isinstance(p,dict) and isinstance(p.get("name"),str)
                  and (p["name"]==key or p["name"].startswith((key+"-",key+"_")))]
         if (category=="gateway" and key=="on" and
@@ -256,37 +271,37 @@ def appliance_contract(urn, entries, category):
             related=[p for p in related if not (p["name"]=="on-off" and
                 p.get("method")=={"siid":7,"piid":1} and p.get("type")=="uint")]
         if len(related)!=1 or related[0]["name"]!=key:
-            counts["missing_or_ambiguous_property"]+=1;continue
+            reject(field,"missing_or_ambiguous_property","provider_alias_missing" if not related else "provider_alias_ambiguous");continue
         p=related[0];m=p.get("method");fmt=p.get("type")
         if not isinstance(m,dict) or p.get("rw") not in {"r","rw"} or any(type(m.get(k)) is not int or not 1<=m[k]<=65535 for k in ("siid","piid")):
-            counts["unverified_appliance_metadata"]+=1;continue
+            reject(field,"unverified_appliance_metadata");continue
         # Also ensure provider target tuple isn't claimed by another alias.
         same_tuple=[entry for entry in entries if isinstance(entry,dict) and isinstance(entry.get("method"),dict)
                     and entry["method"].get("siid")==m["siid"] and entry["method"].get("piid")==m["piid"]]
         hits=[x for x in public if x["siid"]==m["siid"] and x["piid"]==m["piid"]]
         if len(hits)!=1 or (category=="gateway" and len(same_tuple)!=1):
-            counts["unverified_appliance_metadata"]+=1;continue
+            reject(field,"unverified_appliance_metadata");continue
         x=hits[0];pf=x.get("format")
         if x.get("service")!=service or x.get("property")!=key or not isinstance(pf,str) or not (pf==fmt or (fmt in {"int","uint"} and pf.startswith(fmt))):
-            counts["unverified_appliance_metadata"]+=1;continue
+            reject(field,"unverified_appliance_metadata");continue
         if kind=="enum":
             if fmt not in {"int","uint","bool"}:
-                counts["unverified_enum_metadata"]+=1;continue
+                reject(field,"unverified_enum_metadata");continue
             values=public_enum_values(urn,p,key)
             if not values:
-                counts["unverified_enum_metadata"]+=1;continue
+                reject(field,"unverified_enum_metadata");continue
             verified[key]=(field,fmt,values,None)
         else:
             bounds=p.get("range")
             if (fmt not in {"int","uint","float"} or x.get("unit")!=unit or p.get("unit",unit)!=unit or
                 x.get("range")!=bounds or not isinstance(bounds,list) or len(bounds)!=3 or
                 not all(type(b) in (float,int) and math.isfinite(b) for b in bounds) or bounds[0]>bounds[1] or bounds[2]<=0):
-                counts["unverified_numeric_metadata"]+=1;continue
+                reject(field,"unverified_numeric_metadata");continue
             verified[key]=(field,fmt,None,bounds)
-    return verified,counts
+    return verified,counts,fields
 
 
-def appliance_values(props, verified, counts, reasons, name):
+def appliance_values(props, verified, counts, reasons, name, fields):
     attributes={}
     for key,(field,fmt,values,bounds) in verified.items():
         v=props.get(key)
@@ -296,7 +311,7 @@ def appliance_values(props, verified, counts, reasons, name):
         elif type(v) in ((int,float) if fmt=="float" else (int,)):
             try:valid=math.isfinite(v) and bounds[0]<=v<=bounds[1]
             except OverflowError:pass
-        record_value_diagnostic(props,key,valid,counts,reasons,name)
+        fields[field]=record_value_diagnostic(props,key,valid,counts,reasons,name)
         if valid:attributes[field]=v
     return attributes
 
@@ -384,7 +399,7 @@ def catalog_coverage(raw, home):
             "model": model, "spec_type": spec, "category": category,
             "kind": kind, "name": safe_label(x.get("name"), model),
             "room": safe_label(x.get("room"), "未分配"), "allowed_ops": [],
-            "_online": x.get("isOnline") is True,
+            "_online": x.get("isOnline") if type(x.get("isOnline")) is bool else None,
         })
     report = {"returned_rows": len(raw), "counts": counts,
               "candidate_categories": categories, "candidates_reported_online": online,
@@ -595,27 +610,31 @@ class MijiaProvider:
         matched = next((x for x in rows if x["community_did"] == d["community_did"]), None)
         if not matched or any(matched[k] != d[k] for k in ("model","spec_type","category","kind")):
             raise BridgeError("Community provider device no longer matches exact enrollment")
-        if not matched["_online"]:
-            return {"state":"unavailable","attributes":{},"read_diagnostics":{"reason":"unavailable_or_query_failed","counts":{}}}
+        if matched["_online"] is not True:
+            reason="directory_reported_offline" if matched["_online"] is False else "directory_online_unknown"
+            return {"state":"unavailable","attributes":{},"read_diagnostics":{"reason":reason,"counts":{}}}
         spec = (yield "get_device_spec", {"spec_type":d["spec_type"]})
         if not isinstance(spec, dict) or spec.get("spec_type") != d["spec_type"] or not isinstance(spec.get("properties"), list):
             raise BridgeError("Provider specification identity not verified")
         entries = spec["properties"]
         if d["category"] in APPLIANCE_RULES:
             try:
-                contract,counts=appliance_contract(d["spec_type"],entries,d["category"])
+                contract,counts,fields=appliance_contract(d["spec_type"],entries,d["category"])
             except (OSError,ValueError,TypeError,KeyError,AttributeError,OverflowError):
-                contract,counts={},Counter({"unverified_appliance_metadata":1})
+                contract={}
+                fields={rule[2]:{"status":"unverified_appliance_metadata","detail":"public_spec_unavailable"}
+                        for rule in APPLIANCE_RULES[d["category"]].values()}
+                counts=Counter({"unverified_appliance_metadata":len(fields)})
             attrs={}
             reasons=Counter()
             if contract:
                 props=yield "get_device_properties",{"did":d["community_did"],"prop_names":list(contract)}
                 if not isinstance(props,dict):raise BridgeError("Unexpected appliance properties")
-                attrs=appliance_values(props,contract,counts,reasons,matched["name"])
+                attrs=appliance_values(props,contract,counts,reasons,matched["name"],fields)
             return {"state":"measurement" if attrs else "unknown","attributes":attrs,
                     "source":"community_provider_read_only","read_diagnostics":{
                         "reason":"reported" if attrs else "no_valid_value" if contract else "no_verified_property",
-                        "counts":dict(counts),"provider_failure_reasons":dict(reasons)}}
+                        "counts":dict(counts),"provider_failure_reasons":dict(reasons),"field_diagnostics":fields}}
         verified = {}
         enum_values = {}
         failures = Counter()
@@ -676,29 +695,29 @@ class MijiaProvider:
             # against the entire public channel map; never request other props.
             props=yield "get_device_properties", {"did":d["community_did"],"prop_names":sorted(channel_map)}
             if not isinstance(props,dict):raise BridgeError("Unexpected channel properties")
-            channels={}
+            channels={};fields={}
             for alias,(sid,pid) in channel_map.items():
-                # The pinned provider may omit a property, return null, or
-                # return its documented read-failure marker plus private detail.
-                # Classify only; never expose the string, IDs or error payload.
+                # Per exact channel outcome; missing/null/invalid are not
+                # provider error envelopes and cannot be called timeouts.
                 v=props.get(alias)
-                if type(v) is bool:
-                    failures["valid_channel_value"]+=1
-                elif alias not in props:
-                    failures["missing_channel_value"]+=1
-                elif v is None:
-                    failures["null_channel_value"]+=1
+                if type(v) is bool:status="valid_channel_value"
+                elif alias not in props:status="missing_channel_value"
+                elif v is None:status="null_channel_value"
                 elif isinstance(v,str) and v.startswith("<读取失败: ") and v.endswith(">"):
-                    failures["provider_channel_read_error"]+=1
-                    reasons[classify_provider_failure(v,matched["name"],alias)]+=1
-                else:
-                    failures["invalid_channel_value"]+=1
+                    status="provider_channel_read_error"
+                else:status="invalid_channel_value"
+                failures[status]+=1
+                field=f"switch_channel:{sid}:{pid}"
+                fields[field]={"status":status}
+                if status=="provider_channel_read_error":
+                    reason=classify_provider_failure(v,matched["name"],alias)
+                    reasons[reason]+=1;fields[field]["provider_reason"]=reason
                 channels[f"{sid}:{pid}"]=v if type(v) is bool else None
             complete=all(type(x) is bool for x in channels.values())
             return {"state":"measurement" if complete else "unknown",
                     "attributes":{"switch_channel_states":channels},"source":"community_provider_read_only",
                     "read_diagnostics":{"reason":"reported" if complete else "no_valid_value","counts":dict(failures),
-                                        "provider_failure_reasons":dict(reasons)}}
+                                        "provider_failure_reasons":dict(reasons),"field_diagnostics":fields}}
         if not verified:
             return {"state":"unknown","attributes":{},"source":"community_provider_read_only",
                     "read_diagnostics":{"reason":"no_verified_property","counts":dict(failures)}}
