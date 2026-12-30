@@ -1,5 +1,7 @@
 """Startup plan format and guarded listener acceptance tests; never install services."""
 import hashlib
+import contextlib
+import io
 import http.client
 import json
 import os
@@ -146,6 +148,35 @@ class StartupTests(unittest.TestCase):
         result=self.call("plan","--config",self.config,"--port","19284")
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual(json.loads(result.stdout)["loopback"],"127.0.0.1:19284")
+
+    @unittest.skipIf(os.name == "nt", "POSIX privileged-account refusal")
+    def test_root_cli_prioritizes_binding_then_refuses_valid_owner_config(self):
+        # Model the actual CLI root identity without elevating or installing services.
+        raw=self.config.read_bytes()
+        sha=hashlib.sha256(raw).hexdigest()
+        with patch.object(s.os, "getuid", return_value=0), \
+             patch.object(s, "config_snapshot", return_value=(self.config,json.loads(raw),sha)) as snapshot, \
+             patch.object(s, "verify_ref", side_effect=AssertionError("no token metadata")), \
+             patch.object(s, "check_runtime", side_effect=AssertionError("no runtime")), \
+             patch.object(h, "Gateway", side_effect=AssertionError("no gateway")), \
+             patch.object(s, "LoopbackHTTPServer", side_effect=AssertionError("no listener")), \
+             patch.object(s, "probe_boundaries", side_effect=AssertionError("no probe")):
+            for command,extra in (("plan",()),("run",("--config-sha256",sha)),("verify",())):
+                cases=[(9272,78,"loopback_host_port_mismatch")]
+                if command!="verify":
+                    cases.append((9271,2,"native_startup_requires_ordinary_owner"))
+                for port,code,reason in cases:
+                    with self.subTest(command=command,port=port):
+                        out,err=io.StringIO(),io.StringIO()
+                        before=snapshot.call_count
+                        with patch.object(s.sys,"argv",[ENTRY,command,"--config",str(self.config),"--port",str(port),*extra]), \
+                             contextlib.redirect_stdout(out),contextlib.redirect_stderr(err):
+                            self.assertEqual(s.main(),code)
+                        self.assertEqual(snapshot.call_count,before+1)
+                        self.assertIn(reason,err.getvalue())
+                        self.assertFalse(out.getvalue())
+                        self.assertNotIn(str(self.root),err.getvalue())
+        self.assertEqual(raw,self.config.read_bytes())
 
     def test_correct_host_wrong_origin_receives_fixed_binding_error(self):
         self.edit(allowed_hosts=["127.0.0.1:9271"],allowed_origins=["http://localhost:9272"])

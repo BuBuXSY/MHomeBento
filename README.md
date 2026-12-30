@@ -100,7 +100,7 @@ python3 mhomebento.py serve --config ./config/config.json --port 9271
 python3 startup.py verify --config ./config/config.json --port 9271
 ```
 
-若私有配置仍允许旧端口，启动在加载凭据和连接上游之前报 `loopback_host_port_mismatch`；不是米家授权过期。只读边界检查必须同时获得 401（正确 Host 的无令牌请求）和两个 403（陌生 Host、陌生 Origin），不发送设备操作；随后仍需核对同户只读令牌与 MCP 版本、工具列表。详见 [原生启动与恢复](STARTUP.md)。
+若私有配置仍允许旧端口，启动在加载凭据和连接上游之前报 `loopback_host_port_mismatch`；不是米家授权过期。只读边界检查必须同时获得 401（正确 Host 的无令牌请求）和两个 403（陌生 Host、陌生 Origin），不发送设备操作；随后仍需核对同户只读令牌与 MCP 版本、工具列表。`startup.py plan/run/verify` 端口不符统一退出 78；正确端口下 root 仍禁止 plan/run（退出 2）。🧪 独立 Demo 默认关闭，记忆亮度 40%、风速 25%，先确认模拟开机再验收数值调节；不影响真实家电。详见 [原生启动与恢复](STARTUP.md)。
 
 ## 🧭 米家 App 功能对齐 · 五项推进
 

@@ -312,9 +312,11 @@ class HomeAssistant:
 class Demo:
     def __init__(self, devices):
         self.states={d["id"]:{"state":"off","attributes":{}} for d in devices}
+        # Simulated retained settings are nonzero even while power is off.
+        # A later intentional power-on exposes valid settings without injection.
         for d in devices:
-            if d["kind"]=="light": self.states[d["id"]]["attributes"].update(brightness=0,supported_color_modes=["color_temp"],min_color_temp_kelvin=2000,max_color_temp_kelvin=6500,color_temp_kelvin=3000)
-            if d["kind"]=="fan": self.states[d["id"]]["attributes"].update(percentage=0,supported_features=1)
+            if d["kind"]=="light": self.states[d["id"]]["attributes"].update(brightness=102,supported_color_modes=["color_temp"],min_color_temp_kelvin=2000,max_color_temp_kelvin=6500,color_temp_kelvin=3000)
+            if d["kind"]=="fan": self.states[d["id"]]["attributes"].update(percentage=25,supported_features=1)
             if d["kind"]=="vacuum": self.states[d["id"]]={"state":"docked","attributes":{"supported_features":8192|4|16}}
             if d["kind"]=="sensor": self.states[d["id"]]={"state":"24.1","attributes":{"unit_of_measurement":"°C"}}
             if d["kind"]=="climate": self.states[d["id"]]={"state":"cool","attributes":{"temperature":26,"current_temperature":27,"temperature_unit":"°C","min_temp":18,"max_temp":28}}

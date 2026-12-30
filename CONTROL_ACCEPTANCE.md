@@ -132,6 +132,7 @@ records the owner’s input. Never count simulation or preview as actual applian
 
 To exercise a disposable demo with already-approved local demo power rights, add
 `--demo`. The real mode rejects demo, and demo mode rejects all real backends.
+In a disposable demo only, the retained brightness and fan percentage start at 40% and 25% while devices remain off; first use an explicitly confirmed demo power-on, then preview the numeric operation. No fixture injection is required. / 模拟设备默认保持关闭，记忆亮度 40%、风速 25%；先确认模拟开机，再预览数值操作。
 Do not manually enable control on an existing home for testing. Real physical
 verification remains pending until an appliance owner performs the above field
 comparison for that exact device and supported operation. It proves neither
@@ -143,6 +144,6 @@ every model nor every capability of Mi Home.
 transport and CLI preview, POSIX PTY demo single-operation flow, pipe refusal, read
 token refusal, wrong device/backend refusal, cancellation, state drift,
 uncertain/mismatched response with no repeat, and synthetic owner reporting.
-Also exercises verified typed percentage/Kelvin values, invalid unit/step/readbacks, already-off refusal, setting changes during confirmation, real CLI numeric preview and POSIX PTY demo single fan setting, and owner App mismatch cases.
+Also exercises verified typed percentage/Kelvin values, invalid unit/step/readbacks, already-off refusal, setting changes during confirmation, real CLI numeric preview and POSIX PTY demo brightness, fan percentage and Kelvin settings after ordinary demo power-on, and owner App mismatch cases.
 No real MIoT devices, HA household accounts, cloud credentials or physical appliances
 were accessed.

@@ -58,6 +58,10 @@ class StartupBindingError(StartupError):
         super().__init__(self.category)
 
 
+class StartupOwnerError(StartupError):
+    """A valid binding still must not activate a privileged service."""
+
+
 class StartupProbeError(StartupError):
     """Only fixed probe stage and numeric status leave the local verifier."""
 
@@ -181,7 +185,7 @@ def verify_ref(root, name):
     physical_path(p)
     return p
 
-def check_config(config, port):
+def check_config(config, port, *, require_owner=False):
     port = port_number(port)
     p, c, digest = config_snapshot(config)
     if c.get("backend") not in SUPPORTED_BACKENDS or c.get("allow_writes") is not False:
@@ -195,6 +199,10 @@ def check_config(config, port):
         raise StartupBindingError("loopback_host_port_mismatch")
     if not exact_subset(c.get("allowed_origins", []), origins):
         raise StartupBindingError("loopback_origin_port_mismatch")
+    # Diagnose static binding errors before the owner/platform gate, but
+    # never inspect token/provider metadata or run a privileged service.
+    if require_owner and os.name != "nt" and os.getuid() == 0:
+        raise StartupOwnerError("native_startup_requires_ordinary_owner")
     verify_ref(p.parent, c.get("read_token_file"))
     clients = c.get("clients", [])
     if not isinstance(clients, list) or len(clients) > 32:
@@ -297,11 +305,9 @@ def _set_text(element, value):
     return element
 
 def plan(config, port, instance=None, platform="auto", output=None):
+    p, c, digest = check_config(config, port, require_owner=True)
     native = choose_platform(platform)
-    if os.name != "nt" and os.getuid() == 0:
-        raise StartupError("Generate startup plans as the ordinary owner user, not root")
     label = label_for(instance, port_number(port))
-    p, c, digest = check_config(config, port)
     runtime_preflight = check_runtime(c)
     argv = launch_args(p, port, digest)
     if native == "macos":
@@ -387,7 +393,9 @@ class LoopbackHTTPServer(GatewayLoopbackHTTPServer):
             raise StartupError(str(e)) from None
 
 def run(config, port, expected):
-    p, c, digest = check_config(config, port)
+    p, c, digest = check_config(config, port, require_owner=True)
+    if host_platform() not in PLATFORMS:
+        raise StartupError("Guarded startup unavailable on this host")
     if not isinstance(expected, str) or not HASH.fullmatch(expected) or digest != expected:
         raise StartupError("Reviewed configuration changed; regenerate the startup plan")
     check_runtime(c)
@@ -426,11 +434,6 @@ def main():
         elif args.command == "verify":
             print(json.dumps(verify(args.config, args.port), ensure_ascii=False, indent=2))
         else:
-            # Refuse implicit privileged service activation on POSIX.
-            if os.name != "nt" and os.getuid() == 0:
-                raise StartupError("Run native startup as the ordinary owner user, not root")
-            if host_platform() not in PLATFORMS:
-                raise StartupError("Guarded startup unavailable on this host")
             logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
             run(args.config, args.port, args.config_sha256)
         return 0
@@ -444,6 +447,9 @@ def main():
     except StartupBindingError as exc:
         print(f"Startup refused: {exc.category}; use the configured port or review matching exact loopback Host/Origin entries yourself. No entries changed (see STARTUP.md).", file=sys.stderr)
         return 78
+    except StartupOwnerError:
+        print("Startup refused: native_startup_requires_ordinary_owner; use an ordinary owner account, not root (see STARTUP.md).", file=sys.stderr)
+        return 2
     except StartupProbeError as exc:
         # Stages are generated internally; HTTP status only, no raw body, URL,
         # server header, credential or upstream exception text.

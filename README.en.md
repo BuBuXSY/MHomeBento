@@ -86,7 +86,7 @@ python3 mhomebento.py serve --config ./config/config.json --port 9271
 python3 startup.py verify --config ./config/config.json --port 9271
 ```
 
-An old-port allowlist fails with `loopback_host_port_mismatch` before credential loading or upstream access, not Xiaomi authorization expiry. The boundary verifier requires 401 for the exact Host without a token, and 403 for unapproved Host and Origin. It does not operate appliances or prove service identity; verify the matching household's read token, version and MCP tool list separately. See [native startup and recovery](STARTUP.md).
+An old-port allowlist fails with `loopback_host_port_mismatch` before credential loading or upstream access, not Xiaomi authorization expiry. The boundary verifier requires 401 for the exact Host without a token, and 403 for unapproved Host and Origin. It does not operate appliances or prove service identity; verify the matching household's read token, version and MCP tool list separately. All three startup commands return 78 for a binding mismatch; correctly bound POSIX root plan/run still refuses with exit 2. 🧪 Disposable demo devices remain off with retained brightness 40% and fan speed 25%, enabling numeric acceptance after confirmed simulated power-on; real appliances are unaffected. See [native startup and recovery](STARTUP.md).
 
 ## 🧭 Five tracks toward Mi Home app functionality
 

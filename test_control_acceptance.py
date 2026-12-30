@@ -168,7 +168,9 @@ class PilotTests(unittest.TestCase):
 
     def test_real_cli_setting_preview_off_and_wrong_device_refused(self):
         self.assertEqual(json.loads(self.cli(operation="brightness", desired=60).stdout)["status"], "preflight_refused")
-        self.set_demo_state(self.device, brightness=102)
+        self.assertEqual(self.execute(lambda _: "YES")["status"], "simulation_match")
+        self.gateway.last_write.clear()
+        self.gateway.backend.set.reset_mock()
         p = self.cli(operation="brightness", desired=60)
         self.assertEqual(p.returncode, 0, p.stderr)
         r = json.loads(p.stdout)
@@ -185,8 +187,9 @@ class PilotTests(unittest.TestCase):
         self.gateway.backend.set.assert_not_called()
 
     def test_brightness_percentage_and_kelvin_exact_setting_demo(self):
-        self.set_demo_state(self.device, brightness=102, color_temp_kelvin=3000)
-        self.set_demo_state("ordinary_fan", percentage=25)
+        for device in (self.device, "ordinary_fan"):
+            link = pilot.PilotLink(self.url, self.control, demo=True)
+            self.assertEqual(pilot.run_pilot(link, device, "on", apply=True, ask=lambda _: "YES", show=lambda _: None)["status"], "simulation_match")
         for device, op, desired, old, unit in [
             (self.device, "brightness", 60, 40, "%"),
             ("ordinary_fan", "percentage", 50, 25, "%"),
@@ -235,16 +238,29 @@ class PilotTests(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "POSIX PTY integration only")
     def test_actual_cli_setting_one_demo_action(self):
+        for device,operation,old,target in ((self.device,"brightness",40,60),("ordinary_fan","percentage",25,50), (self.device,"color_temperature",3000,4500)):
+            with self.subTest(operation=operation):
+                self._actual_demo_setting(device,operation,old,target)
+
+    def _actual_demo_setting(self,device,operation,old,target):
         import pty
         import select
         import time
-        self.set_demo_state("ordinary_fan", percentage=25)
+        link = pilot.PilotLink(self.url, self.control, demo=True)
+        self.gateway.last_write.clear()
+        self.assertIn(pilot.run_pilot(link, device, "on", apply=True, ask=lambda _: "YES", show=lambda _: None)["status"], ("simulation_match","already_in_requested_state"))
+        self.gateway.last_write.clear()
+        self.gateway.backend.set.reset_mock()
+        preview=self.cli(operation=operation, desired=target, device=device)
+        self.assertEqual(preview.returncode,0,preview.stderr)
+        self.assertEqual(json.loads(preview.stdout)["before_gateway_value"],old)
+        self.gateway.backend.set.assert_not_called()
         master, slave = pty.openpty()
         proc = None
         try:
             proc = subprocess.Popen([sys.executable, str(Path(pilot.__file__).resolve()), "--url", self.url,
-                                     "--control-token-file", str(self.control), "--device", "ordinary_fan",
-                                     "--operation", "percentage", "--target", "50", "--demo", "--apply"],
+                                     "--control-token-file", str(self.control), "--device", device,
+                                     "--operation", operation, "--target", str(target), "--demo", "--apply"],
                                     stdin=slave, stderr=slave, stdout=subprocess.PIPE, env=dict(os.environ, PYTHONUTF8="1"))
             os.close(slave)
             slave = None
@@ -260,9 +276,9 @@ class PilotTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0)
             report = json.loads(out)
             self.assertEqual(report["status"], "simulation_match")
-            self.assertEqual(report["after_gateway_value"], 50)
+            self.assertEqual(report["after_gateway_value"], target)
             self.gateway.backend.set.assert_called_once()
-            self.assertNotIn(b"ordinary_fan", out)
+            self.assertNotIn(device.encode(), out)
         finally:
             if proc is not None and proc.poll() is None:
                 proc.kill()
