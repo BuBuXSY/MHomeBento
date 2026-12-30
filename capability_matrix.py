@@ -13,7 +13,8 @@ try:
     from community_backend import PROVIDER_FAILURE_REASONS
 except ImportError:  # older gateway builds did not publish secondary failure reasons
     PROVIDER_FAILURE_REASONS = frozenset()
-from mhome import DIAGNOSTIC_COUNTS, READ_REASONS, checked_field_diagnostics
+from mhome import (DIAGNOSTIC_COUNTS, READ_REASONS, READ_REASON_STATUS, READ_FAILURE_CATEGORIES,
+                   PROVIDER_READ_FAILURE_CATEGORIES, GATEWAY_AUDIT_FAILURE_CATEGORIES, checked_field_diagnostics, property_receipt_fields)
 from mhomebento import DOMAINS, OPS
 from private_files import PrivateFileError, verify_private
 
@@ -256,7 +257,7 @@ def aggregate(pages, config=None, coverage=None):
         require(not (seen_offsets & positions))
         seen_offsets.update(positions)
         actual_counts = Counter()
-        page_reasons = Counter();page_read_reasons=Counter()
+        page_reasons = Counter();page_read_reasons=Counter();page_failures=Counter()
         for row in rows:
             require(isinstance(row,dict))
             ident, kind, status = (row.get(k) for k in ("id","kind","status"))
@@ -281,11 +282,15 @@ def aggregate(pages, config=None, coverage=None):
             read_reason=row.get("read_reason")
             if read_reason is not None:
                 require(backend=="community_cloud" and isinstance(read_reason,str) and read_reason in READ_REASONS)
-                expected_status={"reported":"reported","no_verified_property":"unknown","no_valid_value":"unknown",
-                    "directory_reported_offline":"unavailable","directory_online_unknown":"unavailable",
-                    "unavailable_or_query_failed":"unavailable"}[read_reason]
-                require(status==expected_status)
+                require(status==READ_REASON_STATUS[read_reason])
                 page_read_reasons[read_reason]+=1
+            failure_category=row.get("read_failure_category")
+            if "read_failure_category" in row:
+                require(backend=="community_cloud" and isinstance(failure_category,str)
+                        and not any(diag.values()) and not reasons and (
+                    (status=="unavailable" and read_reason=="unavailable_or_query_failed" and failure_category in PROVIDER_READ_FAILURE_CATEGORIES) or
+                    (status=="query_failed" and read_reason=="gateway_query_failed" and failure_category in GATEWAY_AUDIT_FAILURE_CATEGORIES)))
+                page_failures[failure_category]+=1
             fields={}
             if "field_diagnostics" in row:
                 require(backend=="community_cloud" and status in {"reported","unknown"})
@@ -295,12 +300,29 @@ def aggregate(pages, config=None, coverage=None):
                     require(ident in configured)
                     cat=configured[ident][1]
                     expected=candidate_names(kind,cat)
-                    require(all(f.startswith("switch_channel:") if cat=="switch" else f in expected for f in fields))
+                    if any(f.startswith("property:") for f in fields):
+                        require(cat not in APPLIANCE_RULES and all(f in property_receipt_fields(kind,night_light=cat=="night-light") for f in fields))
+                    else:
+                        require(all(f.startswith("switch_channel:") if cat=="switch" else f in expected for f in fields))
                 if obs is not None:
                     # Exact typed evidence cannot contradict the property receipt.
                     observed=obs[0]|obs[2]
-                    require(all((v["status"] in {"valid_channel_value","valid_property_value"})==(f in observed)
-                                for f,v in fields.items()))
+                    for f,v in fields.items():
+                        observation_field=f
+                        if f.startswith("property:"):
+                            # Compare only where gateway defines an explicit
+                            # canonical observation mapping for the alias.
+                            key=f[len("property:"):]
+                            observation_field=METRICS.get(key,ENUM_FIELDS.get(key,{"on":"power_state","mute":"muted"}.get(key)))
+                        if observation_field is not None:
+                            valid=v["status"] in {"valid_channel_value","valid_property_value"}
+                            if f.startswith("property:"):
+                                # A valid provider value can still exceed the
+                                # audit export's safe numeric bound: absence
+                                # of a typed sample does not contradict it.
+                                require(observation_field not in observed or valid)
+                            else:
+                                require(valid==(observation_field in observed))
                     if any(f.startswith("switch_channel:") for f in fields):
                         require(set(fields)=={f for f in obs[1] if f.startswith("switch_channel:")})
             if configured is not None:
@@ -308,7 +330,7 @@ def aggregate(pages, config=None, coverage=None):
                 group = configured[ident]
             else:
                 group = (kind,None,None)
-            rows_by_group[group].append((status,detected,permitted,obs,diag,reasons,fields,read_reason))
+            rows_by_group[group].append((status,detected,permitted,obs,diag,reasons,fields,read_reason,failure_category))
         if "provider_failure_reason_totals" in page:
             declared = page["provider_failure_reason_totals"]
             require(isinstance(declared,dict) and all(k in PROVIDER_FAILURE_REASONS and integer(v,1,100) for k,v in declared.items())
@@ -317,11 +339,16 @@ def aggregate(pages, config=None, coverage=None):
             declared_read=page["read_reason_totals"]
             require(isinstance(declared_read,dict) and all(k in READ_REASONS and integer(v,1,5) for k,v in declared_read.items())
                     and declared_read==dict(page_read_reasons))
+        if "read_failure_category_counts" in page:
+            declared_failures=page["read_failure_category_counts"]
+            require(backend=="community_cloud" and isinstance(declared_failures,dict)
+                    and all(k in READ_FAILURE_CATEGORIES and integer(v,1,5) for k,v in declared_failures.items())
+                    and declared_failures==dict(page_failures))
         counts = page.get("counts")
         require(isinstance(counts,dict) and all(integer(counts.get(k)) and counts[k] == actual_counts[k] for k in STATUS))
     groups = []
     all_counts = Counter()
-    all_reasons = Counter();all_diagnostics=Counter();all_read_reasons=Counter()
+    all_reasons = Counter();all_diagnostics=Counter();all_read_reasons=Counter();all_read_failures=Counter()
     all_field_reasons=defaultdict(Counter)
     for (kind,category,model), members in sorted(rows_by_group.items(),key=lambda x: tuple(k or "" for k in x[0])):
         count = len(members)
@@ -332,11 +359,12 @@ def aggregate(pages, config=None, coverage=None):
         candidate_fields = candidate_names(kind,category) if backend == "community_cloud" else set()
         all_fields = set(candidate_fields)
         field_outcomes=defaultdict(Counter); field_details=defaultdict(Counter)
-        field_reasons=defaultdict(Counter); read_reasons=Counter()
-        for _,_,_,obs,diag,reasons,fields,read_reason in members:
+        field_reasons=defaultdict(Counter); read_reasons=Counter(); read_failures=Counter()
+        for _,_,_,obs,diag,reasons,fields,read_reason,failure_category in members:
             diagnosed.update(diag)
             diagnosed_reasons.update(reasons)
             if read_reason is not None:read_reasons[read_reason]+=1
+            if failure_category is not None:read_failures[failure_category]+=1
             for f,v in fields.items():
                 all_fields.add(f);field_outcomes[f][v["status"]]+=1
                 if "detail" in v:field_details[f][v["detail"]]+=1
@@ -347,15 +375,19 @@ def aggregate(pages, config=None, coverage=None):
                 all_fields.update(obs[0] | obs[1] | obs[2])
         props = {}
         for field in sorted(all_fields):
-            sampled = sum(r[3] is not None for r in members)
-            observed = sum(r[3] is not None and field in r[3][0] for r in members)
-            partial = sum(r[3] is not None and field in r[3][2] for r in members)
+            # Generic property receipt keys are not canonical typed output
+            # names. The raw key may not even have a public value mapping.
+            receipt_field=field.startswith("property:")
+            sampled = 0 if receipt_field else sum(r[3] is not None for r in members)
+            observed = sum(r[3] is not None and field in r[3][0] for r in members) if not receipt_field else 0
+            partial = sum(r[3] is not None and field in r[3][2] for r in members) if not receipt_field else 0
             props[field] = {"reported_typed_observation":observed,
                             "partial_typed_observation":partial,
                             "not_reported_in_sample":sampled-observed-partial,
                             "not_sampled":count-sampled,
-                            "gateway_candidate":field in candidate_fields,
-                            "declared_model_support":"unknown_from_audit"}
+                            "gateway_candidate":field in candidate_fields or receipt_field,
+                            "declared_model_support":"unknown_from_audit",
+                            **({"field_kind":"provider_property_receipt"} if receipt_field else {})}
         for field in sorted(field_outcomes):
             props[field]["field_diagnostic_counts"]=dict(sorted(field_outcomes[field].items()))
             props[field]["field_detail_counts"]=dict(sorted(field_details[field].items()))
@@ -372,7 +404,7 @@ def aggregate(pages, config=None, coverage=None):
                    "owner_control_permission":"not_inferred",
                    "physically_verified":0}
                for op in sorted(OPS.get(kind,()))}
-        all_reasons.update(diagnosed_reasons);all_diagnostics.update(diagnosed);all_read_reasons.update(read_reasons)
+        all_reasons.update(diagnosed_reasons);all_diagnostics.update(diagnosed);all_read_reasons.update(read_reasons);all_read_failures.update(read_failures)
         groups.append({"kind":kind,"category":category,"model":model,
                        "model_source":"owner_selected_configuration_unverified_binding" if model else "not_available",
                        "audited_devices":count,"status_counts":{k:statuses[k] for k in STATUS},
@@ -383,7 +415,8 @@ def aggregate(pages, config=None, coverage=None):
                        "channel_receipt_counts":receipt_counts(diagnosed,"channel"),
                        "property_receipt_counts":receipt_counts(diagnosed,"property"),
                        "receipt_reconciliation":receipt_reconciliation(diagnosed,diagnosed_reasons,field_reasons),
-                       "read_reason_counts":dict(sorted(read_reasons.items()))})
+                       "read_reason_counts":dict(sorted(read_reasons.items())),
+                       **({"read_failure_category_counts":dict(sorted(read_failures.items()))} if backend=="community_cloud" else {})})
     audited = len(seen_ids)
     complete = audited == total and seen_offsets == set(range(total))
     return {"schema_version":1,"status":"aggregate_only",
@@ -400,6 +433,7 @@ def aggregate(pages, config=None, coverage=None):
             "property_receipt_counts":receipt_counts(all_diagnostics,"property"),
             "receipt_reconciliation":receipt_reconciliation(all_diagnostics,all_reasons,all_field_reasons),
             "read_reason_counts":dict(sorted(all_read_reasons.items())),
+            **({"read_failure_category_counts":dict(sorted(all_read_failures.items()))} if backend=="community_cloud" else {}),
             "provider_failure_reason_attribution_counts":{
                 k:sum(g["provider_failure_reason_attribution_counts"][k] for g in groups)
                 for k in ("channel","property","unattributed")},

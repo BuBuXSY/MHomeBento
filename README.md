@@ -87,7 +87,7 @@ python3 mhome.py --token-file ./demo-config/read.token menu
 python3 mhome.py --token-file /private/read.token --json audit --batch --limit 5 --progress
 ```
 
-进度只在 stderr 输出；stdout 仍是完整 JSON。新增 `read_diagnostic_totals` 分类统计，区分缺字段、空值、上游读取失败和非法数值；有效部分读数不代表全功能正常。详见 [社区诊断文档](COMMUNITY_CLOUD.md)。
+进度只在 stderr 输出；stdout 仍是完整 JSON。🩺 网关启动前检查 SDK；整批和单台读取失败均提供脱敏类别，区分上游目录报离线与读取链路故障；普通属性失败按精确允许的属性名归因，未知上游原因仍标未分类。新增 `read_diagnostic_totals` 分类统计，区分缺字段、空值、上游读取失败和非法数值；有效部分读数不代表全功能正常。详见 [社区诊断文档](COMMUNITY_CLOUD.md)。
 
 ## 🧭 米家 App 功能对齐 · 五项推进
 
@@ -126,7 +126,7 @@ python3 mhome.py --token-file /private/read.token --json audit --batch --limit 5
 
 ## 🧭 扫码后的一次性接入向导
 
-首次自行使用独立社区上游扫码登录后，执行 `python3 community_setup.py wizard --executable <绝对路径> --state-dir <私有授权目录> --dir <新私有配置目录>`，交互选择一个家庭与明确设备，确认后生成只读配置；保存前复核身份，取消不落盘，不启动服务或发送控制。详细 [安装、扫码和向导命令](COMMUNITY_CLOUD.md)，随后用 `mhome.py audit` 查看真实回执覆盖情况。
+首次自行使用独立社区上游扫码登录后，为 MHomeBento 单独建立网关 venv 并安装 `requirements-community.txt`（MCP 1.29.0），不要混用上游 venv。使用该网关的 Python 执行 `community_setup.py wizard --executable <绝对路径> --state-dir <私有授权目录> --dir <新私有配置目录>`，交互选择一个家庭与明确设备，确认后生成只读配置；保存前复核身份，取消不落盘，不启动服务或发送控制。详细 [安装、扫码和向导命令](COMMUNITY_CLOUD.md)，随后用 `mhome.py audit` 查看真实回执覆盖情况。
 
 ## 🏠 不使用 HA 的两条实验路线
 

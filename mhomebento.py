@@ -37,6 +37,35 @@ ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 class Rejected(Exception):
     pass
 
+class CommunityReadRejected(Rejected):
+    """A failed community transaction, not evidence a device is offline."""
+    def __init__(self, category):
+        from cloud_bridge import BRIDGE_FAILURE_CATEGORIES
+        self.category = category if isinstance(category,str) and category in BRIDGE_FAILURE_CATEGORIES else "unclassified"
+        super().__init__("Community read unavailable; inspect the local gateway diagnostics")
+
+
+def community_read_failure(exc):
+    from cloud_bridge import BRIDGE_FAILURE_CATEGORIES
+    category = getattr(exc,"category",None)
+    if not isinstance(category,str) or category not in BRIDGE_FAILURE_CATEGORIES:
+        category = "unclassified"
+    return {"state":"unavailable","attributes":{},
+            "read_diagnostics":{"reason":"unavailable_or_query_failed","counts":{},
+                                "failure_category":category}}
+
+
+def preflight_community_runtime(config):
+    """No provider launch, login, credentials or network; CLI only."""
+    if isinstance(config,dict) and config.get("backend")=="community_cloud":
+        from community_backend import check_community_mcp_runtime, BridgeError
+        try:
+            check_community_mcp_runtime()
+        except BridgeError as exc:
+            # Only print a fixed allowlisted category, never dependency traceback or paths.
+            category = CommunityReadRejected(exc.category).category
+            raise Rejected("Community gateway runtime preflight failed ("+category+"). Use a separate gateway virtual environment with requirements-community.txt (mcp==1.29.0), not the provider venv.") from None
+
 class LoopbackHTTPServer(HTTPServer):
     """Numeric loopback only; never share a live listener or resolve DNS."""
     allow_reuse_address = os.name != "nt"
@@ -550,7 +579,10 @@ class Gateway:
             if self.kind in {"mijia_cloud","community_cloud"}:
                 from cloud_bridge import BridgeError
                 try:data=self.backend.read(d)
-                except BridgeError:raise Rejected("Cloud device state unavailable; verify local authorization") from None
+                except BridgeError as exc:
+                    if self.kind=="community_cloud":
+                        raise CommunityReadRejected(exc.category) from None
+                    raise Rejected("Cloud device state unavailable; verify local authorization") from None
             else:data=self.backend.read(d)
         except Rejected:
             self.record(d,"observation","unavailable");raise
@@ -580,7 +612,10 @@ class Gateway:
                 by_id={r["community_did"]:r for r in rows}
                 matched=sum(1 for d in self.visible_devices(role) if (r:=by_id.get(d.get("community_did"))) and all(r.get(k)==d.get(k) for k in ("model","spec_type","category","kind")))
                 out.update(directory_status="community_accessible",enrolled_verified=matched,enrolled_total=len(self.visible_devices(role)),ha_required=False,device_control_available=False,note="Community provider directory accessible; account permission and physical device status not independently verified. Read-only cloud.")
-            except Exception:out.update(directory_status="unavailable",ha_required=False,device_control_available=False)
+            except Exception as exc:
+                from cloud_bridge import BridgeError
+                out.update(directory_status="unavailable",ha_required=False,device_control_available=False,
+                           failure_category=community_read_failure(exc if isinstance(exc,BridgeError) else None)["read_diagnostics"]["failure_category"])
         else:out["directory_status"]="experimental_not_checked"
         return out
     def device_profile(self,d,role):
@@ -674,15 +709,19 @@ class Gateway:
                     batch=self.backend.read_many(page)
                     data={d["id"]:self.observe(d,state) for d,state in zip(page,batch["batch_states"],strict=True)}
                     batch_timing=batch.get("batch_timing_ms",{})
-                except BridgeError:
-                    data={d["id"]:{"state":"unavailable","attributes":{},"read_diagnostics":{"reason":"unavailable_or_query_failed","counts":{}}} for d in page}
+                except BridgeError as exc:
+                    data={d["id"]:community_read_failure(exc) for d in page}
+                    # Record the failed observation once per affected device,
+                    # without the upstream exception, partial results or retries.
+                    for d in page:self.record(d,"observation","unavailable")
                     batch_timing={}
             else:
                 data={}
                 # Only 10 devices max; individual LAN reads can be slower.
                 for d in page:
                     try: data[d["id"]]=self.read_device(d)
-                    except Rejected: data[d["id"]]={"state":"unavailable","attributes":{}}
+                    except Rejected as exc:
+                        data[d["id"]]=community_read_failure(exc) if self.kind=="community_cloud" else {"state":"unavailable","attributes":{}}
             return {"devices":[{"device":self.entry(d,role),**data[d["id"]]} for d in page],
                     "total":len(ds),"next_offset":offset+len(page) if page and offset+len(page)<len(ds) else None,
                     "page_size":effective_limit,
@@ -728,8 +767,9 @@ class Gateway:
             observed=self.read_device(d)
             status=next(k for k,v in page_status([observed]).items() if v)
             caps=self.supported(d,observed,only_enrolled=False) if status=="reported" else {}
-        except (Rejected,ValueError,TypeError,AttributeError):
+        except (Rejected,ValueError,TypeError,AttributeError) as exc:
             status="unavailable";caps={}
+            if self.kind=="community_cloud":observed=community_read_failure(exc)
         permitted=self.entry(d,role)["allowed_ops"]
         report={"device":self.entry(d,role),"read_status":status,
                 "backend_limit":restrictions[self.kind],
@@ -1167,6 +1207,8 @@ def main():
         if args.command=="init": init(args.dir,args.mode); return
         logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
         path=args.config.resolve(); config=json.loads(path.read_text(encoding="utf-8"))
+        if args.command in {"serve","check","discover","probe"}:
+            preflight_community_runtime(config)
         if args.command=="import-preview":
             if args.directory.stat().st_size>1024*1024:raise Rejected("Discovery file too large")
             if args.output.resolve().parent!=path.parent or args.output.exists():raise Rejected("Preview must be a new file next to config")

@@ -175,6 +175,69 @@ class MatrixTests(unittest.TestCase):
         self.assertEqual(sum(g["receipt_reconciliation"]["counted_diagnostics_total"] for g in out["groups"]),7)
         self.assertNotIn("sensor-c",json.dumps(out))
 
+    def test_read_failure_category_reconciles_per_group_and_page(self):
+        def failed(ident,category,kind="switch",status="unavailable"):
+            return {"id":ident,"kind":kind,"status":status,"detected_operations":[],
+                    "currently_verified_operations":[],"read_reason":"gateway_query_failed" if status=="query_failed" else "unavailable_or_query_failed",
+                    "read_failure_category":category}
+        rows=[failed("private-a","gateway_dependency_missing"),failed("private-b","gateway_dependency_missing"),
+              failed("private-c","provider_contract_mismatch","sensor"),failed("private-d","provider_contract_mismatch","sensor"),
+              failed("private-e","gateway_reply_invalid","sensor","query_failed")]
+        a=page(rows,offset=0,total=6,limit=5)
+        a["read_failure_category_counts"]={"gateway_dependency_missing":2,"provider_contract_mismatch":2,"gateway_reply_invalid":1}
+        a["read_reason_totals"]={"unavailable_or_query_failed":4,"gateway_query_failed":1}
+        b=page([failed("private-f","gateway_read_failed",status="query_failed")],offset=5,total=6,limit=1)
+        b["read_failure_category_counts"]={"gateway_read_failed":1}
+        b["read_reason_totals"]={"gateway_query_failed":1}
+        out=c.aggregate([a,b])
+        self.assertTrue(out["complete_for_enrolled_scope"])
+        self.assertEqual(out["read_failure_category_counts"],{"gateway_dependency_missing":2,"provider_contract_mismatch":2,"gateway_reply_invalid":1,"gateway_read_failed":1})
+        self.assertEqual(sum(g["read_failure_category_counts"].get("gateway_dependency_missing",0) for g in out["groups"]),2)
+        self.assertEqual(sum(out["read_reason_counts"].values()),6)
+        self.assertEqual(out["receipt_reconciliation"]["provider_errors_total"],0)
+        self.assertEqual(out["receipt_reconciliation"]["counted_diagnostics_total"],0)
+        self.assertNotIn("private-",json.dumps(out))
+        for edit in (lambda p:p["read_failure_category_counts"].update(gateway_dependency_missing=3),
+                     lambda p:p["read_failure_category_counts"].update(gateway_dependency_missing=True),
+                     lambda p:p["devices"][0].update(read_failure_category="SECRET"),
+                     lambda p:p["devices"][0].update(read_failure_category="gateway_read_failed"),
+                     lambda p:p["devices"][0].update(read_reason="directory_reported_offline")):
+            bad=copy.deepcopy(a);edit(bad)
+            with self.assertRaises(c.MatrixError):c.aggregate([bad,b])
+        # Legacy pages can lack the category altogether without fabricated counts.
+        legacy=copy.deepcopy(a)
+        del legacy["read_failure_category_counts"]
+        for r in legacy["devices"]:del r["read_failure_category"]
+        self.assertEqual(c.aggregate([legacy])["read_failure_category_counts"],{})
+        demo=page([{"id":"d","kind":"sensor","status":"reported","detected_operations":[],"currently_verified_operations":[]}],backend="demo")
+        self.assertNotIn("read_failure_category_counts",c.aggregate([demo]))
+
+    def test_generic_property_receipt_classification_not_typed_observation(self):
+        row={"id":"sensor-private","kind":"sensor","status":"reported",
+             "detected_operations":[],"currently_verified_operations":[],
+             "read_observation":{"state":"measurement","attributes":{"temperature":23}},
+             "read_diagnostic_counts":{"provider_property_read_error":1,"valid_property_value":1},
+             "provider_failure_reasons":{"reported_timeout":1},
+             "field_diagnostics":{"property:temperature":{"status":"valid_property_value"},
+                 "property:relative-humidity":{"status":"provider_property_read_error","provider_reason":"reported_timeout"}}}
+        out=c.aggregate([page([row])])
+        self.assertEqual(out["receipt_reconciliation"]["provider_reasons_by_scope"]["property"],{"reported_timeout":1})
+        props=out["groups"][0]["properties"]
+        self.assertEqual(props["temperature"]["reported_typed_observation"],1)
+        self.assertEqual(props["property:temperature"]["reported_typed_observation"],0)
+        self.assertEqual(props["property:temperature"]["field_diagnostic_sampled"],1)
+        self.assertEqual(props["property:relative-humidity"]["field_provider_failure_reasons"],{"reported_timeout":1})
+        self.assertNotIn("sensor-private",json.dumps(out))
+        bad=copy.deepcopy(row)
+        bad["field_diagnostics"]["property:SECRET"]=bad["field_diagnostics"].pop("property:temperature")
+        with self.assertRaises(c.MatrixError):c.aggregate([page([bad])])
+        bad=copy.deepcopy(row)
+        bad["read_observation"]["attributes"]={"humidity":23}
+        with self.assertRaises(c.MatrixError):c.aggregate([page([bad])])
+        sanitized=copy.deepcopy(row)
+        sanitized["read_observation"]["attributes"]={}
+        self.assertEqual(c.aggregate([page([sanitized])])["receipt_reconciliation"]["property_receipts_total"],2)
+
     def test_partial_and_gaps_must_not_be_complete(self):
         a=page([record("a")],offset=0,total=3,limit=1)
         b=page([record("b")],offset=2,total=3,limit=1)

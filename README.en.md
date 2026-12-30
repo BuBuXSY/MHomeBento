@@ -108,6 +108,8 @@ Version **0.11.0** is a pilot. Focus on exact model diagnostics for unknown/unav
 | Community account (experimental, opt-in) | Separate pinned mijiaAPI 5.0.0 provider, owner QR flow, strictly read-only; not an official Xiaomi API |
 | Legacy community adapter (opt-in) | Historical mijia-mcp 0.1.0 path; POSIX only, strictly read-only |
 
+🩺 **Community gateway reliability:** install `requirements-community.txt` (MCP 1.29.0) in a dedicated gateway venv, separate from the provider venv. Use that interpreter for `check`, `serve` and owner startup plans. Missing or incompatible SDKs fail before listening; sanitized transaction failure categories are counted per affected row, not mistaken for device-offline reports or property receipts. Ordinary property labels are separately scoped, without inventing missing upstream causes. See [community setup](COMMUNITY_CLOUD.md) and [startup](STARTUP.md).
+
 Two actual pre-authorization official-container A/B runs of the optional [Lite Backend](LITE_BACKEND.md) reduced median memory by about **20%–22%**. Both original measurements and run links are in the guide. Real appliances and household LAN still require validation.
 
 ## 📦 Choose an edition

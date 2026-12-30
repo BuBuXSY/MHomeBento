@@ -87,8 +87,21 @@ DIAGNOSTIC_COUNTS={"missing_or_ambiguous_property","unverified_numeric_metadata"
                    "unverified_appliance_metadata","valid_property_value","missing_property_value",
                    "null_property_value","provider_property_read_error","invalid_property_value"}
 
-READ_REASONS={"reported","no_verified_property","no_valid_value","unavailable_or_query_failed",
-              "directory_reported_offline","directory_online_unknown"}
+READ_REASON_STATUS={"reported":"reported","no_verified_property":"unknown","no_valid_value":"unknown",
+    "unavailable_or_query_failed":"unavailable","directory_reported_offline":"unavailable",
+    "directory_online_unknown":"unavailable","gateway_query_failed":"query_failed"}
+READ_REASONS=frozenset(READ_REASON_STATUS)
+# Categories are coarse, per affected device row; never accept free-form provider
+# details and never infer expired credentials or an offline appliance.
+PROVIDER_READ_FAILURE_CATEGORIES=frozenset({"gateway_dependency_missing","gateway_dependency_incompatible",
+    "authorization_unverified","provider_timeout","provider_unreachable","provider_contract_mismatch",
+    "provider_response_invalid","provider_read_failed","unclassified"})
+GATEWAY_AUDIT_FAILURE_CATEGORIES=frozenset({"gateway_read_failed","gateway_reply_invalid"})
+READ_FAILURE_CATEGORIES=PROVIDER_READ_FAILURE_CATEGORIES | GATEWAY_AUDIT_FAILURE_CATEGORIES
+
+class InvalidAuditResponse(LinkError):
+    """A received response failed local identity/shape validation."""
+    pass
 FIELD_DETAIL={
     "missing_or_ambiguous_property":{"public_readable_property_not_declared","public_property_ambiguous",
                                       "provider_alias_missing","provider_alias_ambiguous"},
@@ -96,7 +109,17 @@ FIELD_DETAIL={
 }
 CHANNEL_DIAGNOSTICS=frozenset(k for k in DIAGNOSTIC_COUNTS if "_channel_" in k)
 PROPERTY_DIAGNOSTICS=frozenset(k for k in DIAGNOSTIC_COUNTS if k not in CHANNEL_DIAGNOSTICS)
+GENERIC_PROPERTY_DIAGNOSTICS=PROPERTY_DIAGNOSTICS-{"unverified_appliance_metadata"}
 PROVIDER_ERROR_FIELDS={"provider_property_read_error","provider_channel_read_error"}
+
+def property_receipt_fields(kind, *, night_light=False):
+    """Exact static ordinary property labels; receipts are not typed output."""
+    try:
+        from community_backend import PROPS, NIGHT_LIGHT_PROPS
+    except ImportError:
+        return frozenset()
+    keys=PROPS.get(kind,()) + (NIGHT_LIGHT_PROPS if kind=="light" and night_light else ())
+    return frozenset("property:"+key for key in keys)
 
 def checked_field_diagnostics(raw,counts,reasons,kind):
     """Only finite typed evidence from the exact current read; all counts
@@ -108,17 +131,23 @@ def checked_field_diagnostics(raw,counts,reasons,kind):
         return None
     if not isinstance(raw,dict) or not 1<=len(raw)<=10:return None
     actual=Counter();actual_reasons=Counter()
+    receipt_fields=property_receipt_fields(kind,night_light=True)
+    # Each generic property set has its own finite namespace. A provider
+    # cannot mix generic aliases into a verified channel/appliance field map.
+    if any(isinstance(f,str) and f.startswith("property:") for f in raw) and not all(f in receipt_fields for f in raw):
+        return None
     for field,entry in raw.items():
         if not isinstance(field,str) or not isinstance(entry,dict):return None
         channel=re.fullmatch(r"switch_channel:[1-9][0-9]{0,4}:[1-9][0-9]{0,4}",field)
-        if not (channel and kind=="switch" or field in APPLIANCE_FIELDS and kind=="sensor"):return None
+        if not (channel and kind=="switch" or field in APPLIANCE_FIELDS and kind=="sensor" or field in receipt_fields):return None
         if channel and any(int(v)>65535 for v in field.split(":")[1:]):return None
         status=entry.get("status")
-        if not isinstance(status,str) or status not in (CHANNEL_DIAGNOSTICS if channel else PROPERTY_DIAGNOSTICS):return None
+        statuses=CHANNEL_DIAGNOSTICS if channel else GENERIC_PROPERTY_DIAGNOSTICS if field in receipt_fields else PROPERTY_DIAGNOSTICS
+        if not isinstance(status,str) or status not in statuses:return None
         if set(entry)-{"status","detail","provider_reason"}:return None
         if "detail" in entry:
             detail=entry["detail"]
-            if not isinstance(detail,str) or detail not in FIELD_DETAIL.get(status,set()):return None
+            if field in receipt_fields or not isinstance(detail,str) or detail not in FIELD_DETAIL.get(status,set()):return None
         if status in PROVIDER_ERROR_FIELDS:
             reason=entry.get("provider_reason")
             if not isinstance(reason,str) or reason not in PROVIDER_FAILURE_REASONS:return None
@@ -151,17 +180,21 @@ def audit_values(observed):
 def audit_timing(raw):
     return {k:v for k,v in raw.items() if k in TIMING_FIELDS and type(v) is int and 0<=v<=120000} if isinstance(raw,dict) else {}
 
-def audit_record(row, data, *, values=False):
+def audit_record(row, data, *, values=False, community=False):
     result={"id":row["id"],"kind":row.get("kind") if row.get("kind") in ICON else "unknown",
             "status":"query_failed","detected_operations":[],"currently_verified_operations":[]}
     if (data.get("device",{}).get("id")!=row["id"] or data.get("read_status") not in {"reported","unknown","unavailable"}
         or data.get("physical_verification") is not False):
-        raise LinkError("Unexpected compatibility response")
+        raise InvalidAuditResponse("Unexpected compatibility response")
     result["status"]=data["read_status"]
     diagnostic=data.get("read_diagnostics")
-    if isinstance(diagnostic,dict) and diagnostic.get("reason") in READ_REASONS:
-        result["read_reason"]=diagnostic["reason"]
-        raw_counts=diagnostic.get("counts",{})
+    reason=diagnostic.get("reason") if isinstance(diagnostic,dict) else None
+    if isinstance(reason,str) and READ_REASON_STATUS.get(reason)==result["status"]:
+        result["read_reason"]=reason
+        if community and result["status"]=="unavailable" and result["read_reason"]=="unavailable_or_query_failed":
+            category=diagnostic.get("failure_category")
+            result["read_failure_category"]=(category if isinstance(category,str) and category in PROVIDER_READ_FAILURE_CATEGORIES else "unclassified")
+        raw_counts=diagnostic.get("counts",{}) if "read_failure_category" not in result else {}
         if isinstance(raw_counts,dict):result["read_diagnostic_counts"]={k:v for k,v in raw_counts.items() if k in DIAGNOSTIC_COUNTS and type(v) is int and 0<=v<=10}
         raw_reasons=diagnostic.get("provider_failure_reasons",{})
         errors=sum(result.get("read_diagnostic_counts",{}).get(k,0) for k in ("provider_property_read_error","provider_channel_read_error"))
@@ -175,7 +208,7 @@ def audit_record(row, data, *, values=False):
             # An inconsistent response cannot add phantom error reasons.
             if reasons and sum(reasons.values())==errors:
                 result["provider_failure_reasons"]=reasons
-        if "field_diagnostics" in diagnostic:
+        if "field_diagnostics" in diagnostic and "read_failure_category" not in result:
             fields=checked_field_diagnostics(diagnostic["field_diagnostics"],result.get("read_diagnostic_counts",{}),
                 result.get("provider_failure_reasons",{}),result["kind"])
             if fields is not None:result["field_diagnostics"]=fields
@@ -183,7 +216,7 @@ def audit_record(row, data, *, values=False):
         if isinstance(timing,dict):result["provider_timing_ms"]=audit_timing(timing)
     for field in ("detected_operations","currently_verified_operations"):
         caps=data.get(field,{})
-        if not isinstance(caps,dict):raise LinkError("Invalid capability result")
+        if not isinstance(caps,dict):raise InvalidAuditResponse("Invalid capability result")
         if result["status"]=="reported":result[field]=sorted(set(caps)&set(OPERATIONS))
     if values:result["read_observation"]=audit_values(data.get("read_observation"))
     return result
@@ -195,6 +228,7 @@ def audit(link, offset=0, limit=5, room=None, *, batch=False, values=False, prog
     if not isinstance(link.info, dict) or link.info.get("mode") != "read_only":
         raise LinkError("Audit requires the read-only token")
     gateway = link.info
+    community=gateway.get("backend")=="community_cloud"
     if (batch or values) and gateway.get("backend")!="community_cloud":
         raise LinkError("--batch and --values require a read-only independent community gateway")
     if batch and gateway.get("client_id")!="owner":raise LinkError("Batch audit is limited to the owner read token; scoped clients use ordinary reads")
@@ -227,9 +261,15 @@ def audit(link, offset=0, limit=5, room=None, *, batch=False, values=False, prog
         for k,v in timing.items():
             agg=target.setdefault(k,{"sum_ms":0,"samples":0})
             agg["sum_ms"]+=v;agg["samples"]+=1
-    def failed(row):
-        return {"id":row["id"],"kind":row.get("kind") if row.get("kind") in ICON else "unknown",
+    def failed(row,exc):
+        result={"id":row["id"],"kind":row.get("kind") if row.get("kind") in ICON else "unknown",
                 "status":"query_failed","detected_operations":[],"currently_verified_operations":[]}
+        if community:
+            # These failures are from the local link or reply validation, not
+            # evidence that an upstream account expired or appliances went offline.
+            result["read_reason"]="gateway_query_failed"
+            result["read_failure_category"]=("gateway_reply_invalid" if isinstance(exc,(InvalidAuditResponse,ValueError,KeyError,TypeError,AttributeError)) else "gateway_read_failed")
+        return result
     if batch:
         # Bounded chunks of two, serialized. Same exact page identities as
         # the ordinary directory; a changed/mismatched result fails closed.
@@ -244,15 +284,15 @@ def audit(link, offset=0, limit=5, room=None, *, batch=False, values=False, prog
                 returned=reply.get("devices")
                 if (reply.get("total")!=len(rows) or not isinstance(returned,list) or
                     len(returned)!=len(chunk) or any(x.get("device",{}).get("id")!=r["id"] for x,r in zip(returned,chunk))):
-                    raise LinkError("Snapshot page identity or size changed")
+                    raise InvalidAuditResponse("Snapshot page identity or size changed")
                 records=[]
                 for r,x in zip(chunk,returned):
                     if x.get("state") not in {"on","off","measurement","unknown","unavailable","offline"}:
-                        raise LinkError("Unexpected community state")
+                        raise InvalidAuditResponse("Unexpected community state")
                     status=("unknown" if x["state"]=="unknown" else "unavailable" if x["state"] in {"unavailable","offline"} else "reported")
                     # This independent backend cannot grant or detect write operations.
                     records.append(audit_record(r,{"device":x["device"],"read_status":status,"physical_verification":False,
-                        "read_diagnostics":x.get("read_diagnostics",{}),"read_observation":x},values=values))
+                        "read_diagnostics":x.get("read_diagnostics",{}),"read_observation":x},values=values,community=community))
                 if len(chunk)>1:
                     timing=audit_timing(reply.get("provider_batch_timing_ms"))
                     if timing:
@@ -265,8 +305,8 @@ def audit(link, offset=0, limit=5, room=None, *, batch=False, values=False, prog
                     timing=records[0].get("provider_timing_ms",{})
                     if timing:timing_source="single_device"
                 add_timing(chunk_timings,timing)
-            except (LinkError,ValueError,KeyError,TypeError,AttributeError,OSError):
-                records=[failed(r) for r in chunk]
+            except (LinkError,ValueError,KeyError,TypeError,AttributeError,OSError) as exc:
+                records=[failed(r,exc) for r in chunk]
             elapsed=max(0,round((time.monotonic()-tick)*1000))
             # The duration belongs to the chunk, not to each row independently.
             report.setdefault("batch_elapsed_ms",[]).append(elapsed)
@@ -285,9 +325,9 @@ def audit(link, offset=0, limit=5, room=None, *, batch=False, values=False, prog
             row_started=time.monotonic()
             try:
                 data=read_command(link,"compat",{"device_id":row["id"]})
-                result=audit_record(row,data,values=values)
-            except (LinkError,ValueError,KeyError,TypeError,AttributeError,OSError):
-                result=failed(row)
+                result=audit_record(row,data,values=values,community=community)
+            except (LinkError,ValueError,KeyError,TypeError,AttributeError,OSError) as exc:
+                result=failed(row,exc)
             result["elapsed_ms"]=max(0,round((time.monotonic()-row_started)*1000))
             counts[result["status"]]+=1;report["devices"].append(result)
             if progress:progress(len(report["devices"]),len(page),counts.copy())
@@ -321,6 +361,12 @@ def audit(link, offset=0, limit=5, room=None, *, batch=False, values=False, prog
         reason=row.get("read_reason")
         if reason is not None:
             report["read_reason_totals"][reason]=report["read_reason_totals"].get(reason,0)+1
+    if community:
+        categories={}
+        for row in report["devices"]:
+            category=row.get("read_failure_category")
+            if category is not None:categories[category]=categories.get(category,0)+1
+        report["read_failure_category_counts"]=dict(sorted(categories.items()))
     report.update(status="page_checked", counts=counts, elapsed_ms=max(0,round((time.monotonic()-audit_started)*1000)),
                   all_page_reported=bool(report["devices"]) and counts["reported"]==len(report["devices"]),
                   note="State and capability reports only. Read-token permissions are not owner control permissions. Compare against the Mi Home app; unlisted devices and physical actions are not verified.")
@@ -349,6 +395,9 @@ def pretty_audit(report):
         reasons=report["provider_failure_reason_totals"]
         lines.append("  🧭 上游错误原因（属性次数，非设备状态确认）：")
         lines.extend("     "+labels[key]+" "+safe(reasons[key]) for key in labels if key in reasons)
+    if report.get("read_failure_category_counts"):
+        lines.append("  🛠️ 读取失败分类（受影响设备行数，非失败事件数）：")
+        lines.extend("     "+safe(key)+" "+safe(value) for key,value in sorted(report["read_failure_category_counts"].items()))
     if report["next_offset"] is not None:
         lines.append("➡️ 下一页 --offset "+safe(report["next_offset"]))
     lines.append("🔒 仅只读核验；未发送家电命令，未验证物理功能。")

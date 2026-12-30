@@ -142,7 +142,39 @@ values, identifiers, error text or device names.
   directory explicitly returned false, `directory_online_unknown` means no
   verified boolean, and `unavailable_or_query_failed` remains unresolved.
   None proves an appliance is physically offline; unavailable observations are
-  not counted as sampled values.
+  not counted as sampled values. `gateway_query_failed` means the terminal
+  did not obtain a validated reply; it is separate from a provider or
+  directory-reported unavailable result.
+- `read_failure_category_counts` is an independent, finite histogram of
+  **affected device rows**, not distinct incidents or property receipts.
+  Provider-side failures (including the gateway's optional SDK dependency)
+  use `gateway_dependency_missing`, `gateway_dependency_incompatible`,
+  `authorization_unverified`, `provider_timeout`, `provider_unreachable`,
+  `provider_contract_mismatch`, `provider_response_invalid`,
+  `provider_read_failed`, or `unclassified` only with
+  `unavailable_or_query_failed`; it does not assert that credentials expired.
+  Terminal-side failures use `gateway_read_failed` (link/read failed,
+  specific cause unresolved) or `gateway_reply_invalid` (local reply
+  validation failed), and have status `query_failed`. Neither proves
+  an appliance is offline. Explicit directory-offline reports remain
+  under `read_reason_counts`, not these failure categories. The matrix
+  validates any supplied page count against row categories and aggregates
+  both overall and per group. Older pages without this category evidence
+  remain valid; missing category counts are not retroactively invented.
+  A two-device failed batch and a failed singleton count two and one
+  affected rows respectively; they add zero property/channel errors.
+  Raw error text is neither copied nor classified by string guessing.
+- For ordinary readable property requests and counted metadata exclusions,
+  `field_kind=provider_property_receipt` distinguishes the exact fixed
+  `property:<allowlisted-key>` field from a canonical typed observation.
+  It supplies `field_diagnostic_sampled` and field reason counts, but
+  deliberately leaves typed observations unsampled for the alias itself.
+  Canonical output fields retain their separate typed observation counts.
+  Where there is an explicit gateway mapping and the canonical observation
+  was retained by the audit, the receipt must agree with that observation;
+  absent sanitized values do not contradict a valid receipt. An attributed property
+  error is not a channel error. Legacy generic
+  property evidence without exact labels remains unattributed.
 
 旧审计数据可继续使用，不重新访问上游、不补造字段归因。新字段必须与本设备的计数
 及已保留的类型化状态一致；无法验证的字段诊断不应被计作有效证据。
@@ -155,7 +187,7 @@ both completion flags and `audited_devices == enrolled_total`. Use existing
 authorized loopback readers, bounded pages (1–5 devices), no extra retries
 for unknown values. If the enrollment changes midway, retain the partial
 snapshot separately; do not splice surveys. Report only aggregates, including
-status/read reasons, channel and property receipt buckets, metadata exclusions,
+status/read reasons, read failure categories, channel and property receipt buckets, metadata exclusions,
 provider reasons by scope, without_reason count, and the remaining
 unattributed count; retain the original pages privately. Differences from a
 previous survey may reflect provider availability or inventory changes, not
@@ -167,5 +199,6 @@ if any device did not report. No control, permission change or credential export
 `python -m unittest -v test_capability_matrix` exercises real demo HTTP MCP
 `mhome.py audit` -> private JSON -> matrix CLI, private input rejection,
 deduplication, pagination gaps, model mismatch omission, typed states,
-unreported values and role/physical-verification boundaries. No real Xiaomi
+unreported values, failed-link/whole-read category reconciliation, finite
+ordinary property receipt labels, and role/physical-verification boundaries. No real Xiaomi
 account, actual home appliance, remote write or App UI used.
