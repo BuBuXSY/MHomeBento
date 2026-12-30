@@ -1,8 +1,71 @@
-# 🏠 MHomeBento 0.11.0 · Mi Home Terminal / MCP
+<div align="center">
 
-[简体中文](README.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Lite Backend](LITE_BACKEND.md) · [🐳 Container edition](CONTAINER.md) · [🛠️ Maintenance](MAINTENANCE.md) · [🔔 Status watch](STATUS_WATCH.md) · [🧪 Native MIoT lab](MIOT_NATIVE.md) · [🔑 Independent community account](COMMUNITY_CLOUD.md)
+<img src="web/brand.svg" alt="MHomeBento — Make your home speak MCP" width="100%">
 
-MHomeBento is an independent, experimental lightweight **Mi Home terminal and owner-controlled MCP gateway** for Linux, macOS, OpenWrt and Windows. Mi Home only; not a general smart home platform or official Xiaomi product. Connect an AI client to a home via a private HTTPS endpoint. It does not run an LLM, expose a public home network, or automatically control devices.
+# 🏠 MHomeBento
+
+**Make your Mi Home speak MCP.**
+
+Your home · Your terminal · Your permissions
+
+[![CI](https://github.com/BuBuXSY/MHomeBento/actions/workflows/ci.yml/badge.svg)](https://github.com/BuBuXSY/MHomeBento/actions/workflows/ci.yml)
+![Version](https://img.shields.io/badge/version-0.11.0-8b9dff?style=flat-square)
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square)
+![License](https://img.shields.io/badge/license-MIT-95f2cf?style=flat-square)
+
+[🇨🇳 简体中文](README.md) · [🇬🇧 English](README.en.md) · [🧭 Setup](COMMUNITY_CLOUD.md) · [🧾 Changelog](CHANGELOG.md) · [🔐 Security](SECURITY.md)
+
+</div>
+
+🏡 A lightweight, owner-controlled **Mi Home terminal and private MCP gateway** for Linux, macOS, Windows and OpenWrt. Browse enrolled rooms, devices and device receipts; connect compatible AI clients such as Muse and Codex over a private network. No LLM or database on your router. Home Assistant is optional, not required for the native runtime. MHomeBento is independent and experimental, not an official Xiaomi product or complete replacement for the Mi Home app.
+
+## ✨ What makes it different?
+
+| Feature | Experience |
+|:--|:--|
+| 🏠 Device catalog | Browse selected homes, rooms, enrolled devices and capabilities |
+| 📟 Terminal + Web | Emoji navigation, dark responsive dashboard, paged status reports |
+| ⚡ MCP | Private Streamable HTTP, read-only stdio bridge and scoped credentials |
+| 🪶 HA-independent | Optional community account reads and exact local MIoT enrollment |
+| 🛡️ Owner-first | Read-only by default, explicit grants and no arbitrary actions |
+| 🔔 Maintenance | Status watch, code staging, recovery and user startup templates |
+| 💻 Multi-platform | Linux, macOS, Windows; OpenWrt BusyBox path with hardware verification pending |
+
+## 🚀 Try a safe demo
+
+From a reviewed source checkout (Python 3.10+):
+
+```sh
+python3 mhomebento.py init --dir ./demo-config
+python3 mhomebento.py check --config ./demo-config/config.json
+python3 mhomebento.py serve --config ./demo-config/config.json
+```
+
+In a second terminal:
+
+```sh
+python3 mhome.py --token-file ./demo-config/read.token menu
+```
+
+🖥️ Or open `http://127.0.0.1:9271/dashboard` and enter the local demo read.token in the password field. **All devices are simulated.** On Windows, use `python -X utf8`. Choose a new private config directory.
+
+## 🧭 Explore the documentation
+
+| Get connected | Operate and maintain |
+|:--|:--|
+| 🔑 [Community provider / owner QR](COMMUNITY_CLOUD.md) | 🧰 [Backup, upgrade, recovery](MAINTENANCE.md) |
+| 📶 [Native MIoT LAN](MIOT_NATIVE.md) | ⚙️ [Native startup](STARTUP.md) |
+| 🐳 [Containers](CONTAINER.md) | 🔔 [Status watch](STATUS_WATCH.md) |
+| 🪶 [Optional HA Lite](LITE_BACKEND.md) | 🔐 [Security](SECURITY.md) |
+| 🤖 [Muse example](examples/muse-code.json) | 📜 [Changelog](CHANGELOG.md) |
+
+## 🎯 Road to 1.0
+
+Version **0.11.0** is a pilot. Focus on exact model diagnostics for unknown/unavailable devices, app-state parity, measured latency, recovery, low-risk control acceptance and real cross-platform deployments. CI and simulated MCP tests do not establish physical appliance compatibility.
+
+---
+
+## 🔌 Choose a backend
 
 | Backend | Runtime and scope |
 |---|---|
@@ -11,7 +74,8 @@ MHomeBento is an independent, experimental lightweight **Mi Home terminal and ow
 | Home Assistant | Official Xiaomi Home integration and HA REST; reviewed enrollment, ordinary light/fan/cooling and robot vacuum controls |
 | HA Lite (optional) | Genuine slim HA Container, preview-first setup, pinned official plugin and manual authorization |
 | MIoT LAN (legacy experimental, opt-in) | Optional python-miio, compatible local devices only, exact model and reviewed power/property mapping |
-| Community Mi Home cloud (legacy experimental, opt-in) | Python 3.11+ and separately installed mijia-mcp 0.1.0; strictly read-only, owner-authorized upstream only; not an official Xiaomi API |
+| Community account (experimental, opt-in) | Separate pinned mijiaAPI 5.0.0 provider, owner QR flow, strictly read-only; not an official Xiaomi API |
+| Legacy community adapter (opt-in) | Historical mijia-mcp 0.1.0 path; POSIX only, strictly read-only |
 
 Two actual pre-authorization official-container A/B runs of the optional [Lite Backend](LITE_BACKEND.md) reduced median memory by about **20%–22%**. Both original measurements and run links are in the guide. Real appliances and household LAN still require validation.
 
@@ -35,7 +99,7 @@ Once the owner signs in using the separate community provider's own QR flow, run
 
 ## 🏠 Independent experimental routes (no Home Assistant)
 
-See [community account provider](COMMUNITY_CLOUD.md): an owner signs in using the independently installed mijiaAPI 5.0.0 QR flow, selects an exact home ID and reviews an enrolled read-only catalog. The upstream does not prove an unambiguous writable service or ownership, so cloud writes remain disabled. The [native LAN route](MIOT_NATIVE.md) supports exact owner-authorized IP/model/token and explicit control grants for ordinary supported lights/fans; extended sensor/purifier/humidifier mappings remain read-only. No actual household device or account was verified. Terminal now has paged whole-home overview, optional foreground owner-confirmed controls and per-device capabilities.
+See [community account provider](COMMUNITY_CLOUD.md): an owner signs in using the independently installed mijiaAPI 5.0.0 QR flow, selects an exact home ID and reviews an enrolled read-only catalog. The upstream does not prove an unambiguous writable service or ownership, so cloud writes remain disabled. The [native LAN route](MIOT_NATIVE.md) supports exact owner-authorized IP/model/token and explicit control grants for ordinary supported lights/fans; extended sensor/purifier/humidifier mappings remain read-only. Each real household and physical operation needs separate owner-side acceptance. Terminal now has paged whole-home overview, optional foreground owner-confirmed controls and per-device capabilities.
 
 ## ✅ Road to 1.0.0: release acceptance (current version is 0.11.0)
 
@@ -89,7 +153,7 @@ The actions JSON is an array such as `[{"device_id":"living_room_light","operati
 ### Native deployment
 - Linux/macOS/OpenWrt: `sh doctor.sh`, `sh install.sh --prefix /new/dedicated/path`, and explicit `--apply`; use `--code-only` to stage upgrades without config.
 - Windows: native Python 3.10+ and Windows PowerShell; `.\doctor.ps1`, `.\install.ps1` previews, `.\install.ps1 -Apply` creates a new demo-only directory under LocalAppData. No execution-policy, firewall, service, credential copying or package changes. `-CodeOnly` stages new code. Run `python -X utf8 mhomebento.py serve --config .\config\config.json` and `python -X utf8 mhome.py menu` on the installed directory.
-- POSIX secret file modes and Windows NTFS owner/access rules are verified; broad allows and reparse points are refused. New Windows private config directories are created with a protected DACL and existing ACLs are never silently rewritten. Native Windows uses official HA/demo; legacy community cloud adapter is POSIX-only.
+- POSIX secret file modes and Windows NTFS owner/access rules are verified; broad allows and reparse points are refused. New Windows private config directories are created with a protected DACL and existing ACLs are never silently rewritten. Native Windows supports the core runtime; the newer independent provider uses a private local Windows configuration. The historical mijia-mcp adapter is POSIX-only.
 - CI includes Ubuntu, macOS, Windows and BusyBox ash installation smoke. BusyBox smoke is not a real OpenWrt device or all-architecture claim. Physical appliances, Muse runtime and exact router hardware still need owner-authorized acceptance.
 
 ## v0.7: everyday Mi Home workflows
@@ -147,7 +211,7 @@ python3 mcp_client.py check --url https://router.example.invalid/mcp --token-fil
 python3 mcp_client.py check --url https://router.example.invalid/mcp --token-file /path/to/read.token --device living_room_light
 ```
 
-A stdio-only local client may launch `python3 /path/to/mcp_client.py stdio --url https://router.example.invalid/mcp --token-file /path/to/read.token` with absolute paths. The token remains in an owner-only file; only trusted HTTPS or loopback HTTP, no redirects, no control credentials, no arbitrary tool passthrough. Native HTTP clients are preferred on Windows; v0.8 also validates local credentials using NTFS ACLs, and both modes remain usable on other platforms when they support Streamable HTTP and Bearer authentication. Python SDK verification covers both HTTP and stdio-to-HTTP with a local demo/fake HA; Muse, router architectures and physical appliances remain untested. Cloud clients cannot use the private Tailnet unless their runtime has access; do not publish the household endpoint.
+A stdio-only local client may launch `python3 /path/to/mcp_client.py stdio --url https://router.example.invalid/mcp --token-file /path/to/read.token` with absolute paths. The token remains in an owner-only file; only trusted HTTPS or loopback HTTP, no redirects, no control credentials, no arbitrary tool passthrough. Native HTTP clients are preferred on Windows; v0.8 also validates local credentials using NTFS ACLs, and both modes remain usable on other platforms when they support Streamable HTTP and Bearer authentication. Python SDK verification covers both HTTP and stdio-to-HTTP with a local demo/fake HA; Real client routing, router architectures and physical actions require separate acceptance. Cloud clients cannot use the private Tailnet unless their runtime has access; do not publish the household endpoint.
 
 `get_device_compatibility` separates reported/unavailable/unknown state, backend limits, detected capabilities and verified operations under the current credential. Snapshot pages are capped at 10 demo / 3 HA / 1 MIoT LAN / 2 community cloud; always follow next_offset. A timeout is not an off state. MIoT library command retries are disabled (read-only discovery handshakes can still retry); fan speed requires feature evidence and a valid reported percentage.
 

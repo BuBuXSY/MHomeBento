@@ -318,6 +318,29 @@ class ManualControlLink(ReadLink):
         if not confirm("\n".join(lines)):return {"status":"cancelled","message":"No command sent"}
         return self.decode_tool(self.rpc("tools/call",{"name":"run_batch","arguments":{"preview_id":ticket}}))
 
+def menu_layout(control_available=False):
+    """Presentation only: stable menu numbers, no escape sequences or hidden control."""
+    sections = [
+        "",
+        "━━━━━━━━━━ 🏠 MHomeBento ━━━━━━━━━━",
+        "  🌐 家庭空间  /  HOME",
+        "  1 🏡 房间       2 🎛️ 设备",
+        "  7 🧭 房间概览   10 📊 全屋状态",
+        "",
+        "  📡 设备诊断  /  DEVICES",
+        "  3 📡 状态       4 🧩 能力",
+        "  6 🪪 型号       8 📜 历史",
+        "",
+        "  🔐 场景与认证  /  ACCESS",
+        "  5 🎬 场景       9 🔑 认证",
+    ]
+    if control_available:
+        sections.append("  11 🛡️ 手动控制（需本人确认）")
+    else:
+        sections.append("  🔒 当前为只读菜单")
+    sections += ["  0 🚪 退出", "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"]
+    return "\n".join(sections)
+
 def menu(link, control_link=None):
     if not sys.stdin.isatty():raise LinkError("Interactive menu requires a terminal; use a read subcommand instead")
     print(pretty("home",read_command(link,"home",{})))
@@ -325,7 +348,7 @@ def menu(link, control_link=None):
         print(pretty("auth",read_command(link,"auth",{})))
         return
     while True:
-        print("\n🏠 米家终端｜1 房间  2 设备  3 状态  4 能力  5 场景  6 型号  7 房间概览  8 历史  9 认证  10 全屋状态"+("  11 手动控制" if control_link else "")+"  0 退出")
+        print(menu_layout(bool(control_link)))
         choice=input("选择：").strip()
         if choice=="0":return
         if choice=="11" and control_link:

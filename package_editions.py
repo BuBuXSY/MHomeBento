@@ -21,7 +21,7 @@ COMMON = (
     "requirements-miot.txt", "requirements-cloud.txt", "requirements-community.txt",
     "examples/ha.json", "examples/mhomebento.procd", "examples/mijia-cloud.json",
     "examples/mijia-readonly.toml", "examples/miot-lan.json", "examples/muse-code.json",
-    "examples/scenes.json", "web/app.js", "web/index.html", "web/style.css",
+    "examples/scenes.json", "web/app.js", "web/index.html", "web/style.css", "web/brand.svg",
 )
 NATIVE = COMMON + ("install.sh", "install.ps1", "doctor.sh", "doctor.ps1")
 CONTAINER = NATIVE + ("Dockerfile", ".dockerignore")

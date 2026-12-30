@@ -5,17 +5,30 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <meta name="referrer" content="no-referrer">
-<title>MHomeBento · 家庭控制中心</title>
+<title>MHomeBento · 私密家庭终端</title>
 <link rel="stylesheet" href="/dashboard/style.css">
 <script src="/dashboard/app.js" defer></script>
 </head>
 <body>
 <main>
-<header><p class="eyebrow">🏠 MHomeBento · v0.8</p><h1>你的家，一目了然</h1><p>家庭设备 · 房间 · 实时查询（只读）</p></header>
-<section class="panel"><h2>🔒 私密连接</h2><form id="login"><label for="token">只读令牌</label><div class="line"><input id="token" type="password" required autocomplete="off" placeholder="在本机安全输入 read.token"><button type="submit">连接</button></div></form><div class="line controls"><button id="refresh" disabled>🔄 刷新状态</button><button id="logout" disabled>退出</button><select id="rooms" disabled aria-label="按房间筛选"><option value="">全部房间</option></select><select id="kinds" disabled aria-label="按设备类型筛选"><option value="">全部类型</option></select></div><p id="status" role="status">令牌仅保留在当前页面内存，不存储、不上传外部服务。</p></section>
-<section class="summary" aria-label="统计"><article><span>设备数</span><strong id="count">—</strong></article><article><span>当前页</span><strong id="page">—</strong></article><article><span>后端 · 只读</span><strong id="backend">—</strong></article></section>
-<section class="panel"><h2>📡 当前页设备回执</h2><p id="health">未读取</p><small>仅统计当前显示页，不代表全屋在线率。</small></section>
-<section><div class="line heading"><h2>🎛️ 设备</h2><button id="prev" disabled>← 上一页</button><button id="next" disabled>下一页 →</button></div><div id="devices" class="grid"></div></section>
-<section class="panel"><h2>🎬 固定场景</h2><p>此页面只读取场景名称，不执行联动。</p><ul id="scenes"></ul></section>
-<footer>所有设备数据均来自已授权的后端回执，不代表独立物理验证。控制需另行授权 MCP 客户端。</footer>
+<header class="hero">
+  <div class="masthead"><a class="brand" href="/dashboard" aria-label="MHomeBento 首页"><span class="brand-mark" aria-hidden="true">⌂</span><span>MHome<span class="accent">Bento</span></span></a><span class="pill">🔒 READ ONLY</span></div>
+  <div class="hero-copy"><p class="eyebrow">PRIVATE HOME / MCP DASHBOARD</p><h1>你的家，<br class="mobile-break">一目了然<span class="accent">。</span></h1><p>🏠 米家设备目录 · 📡 按需回执 · 🛡️ 私网连接</p></div>
+  <div class="orbit" aria-hidden="true"><div class="orbit-ring"></div><div class="orbit-ring inner"></div><span class="orbit-home">⌂</span><span class="orbit-item orbit-a">💡</span><span class="orbit-item orbit-b">🌡️</span><span class="orbit-item orbit-c">🎛️</span></div>
+</header>
+<section class="panel connection" aria-labelledby="connection-title">
+  <div class="section-heading"><div><p class="eyebrow">01 / CONNECT</p><h2 id="connection-title">🔑 私密连接</h2></div><span class="pill subdued">仅本地令牌</span></div>
+  <form id="login"><label for="token">只读令牌</label><div class="line login-line"><input id="token" type="password" required autocomplete="off" placeholder="在本机安全输入 read.token"><button type="submit">⚡ 连接网关</button></div></form>
+  <p id="status" role="status">令牌仅保留在当前页面内存，不存储、不上传外部服务。</p>
+  <div class="line controls"><button id="refresh" disabled>🔄 刷新状态</button><button id="logout" disabled>🔐 退出并清空</button><select id="rooms" disabled aria-label="按房间筛选"><option value="">全部房间</option></select><select id="kinds" disabled aria-label="按设备类型筛选"><option value="">全部类型</option></select></div>
+</section>
+<section class="summary" aria-label="统计">
+  <article><span class="stat-icon" aria-hidden="true">📦</span><span>匹配设备数</span><strong id="count">—</strong><small>已授权目录</small></article>
+  <article><span class="stat-icon" aria-hidden="true">📄</span><span>当前页</span><strong id="page">—</strong><small>分页展示</small></article>
+  <article><span class="stat-icon" aria-hidden="true">🔗</span><span>后端 · 只读</span><strong id="backend">—</strong><small>版本由网关报告</small></article>
+</section>
+<section class="panel health" aria-labelledby="health-title"><div><p class="eyebrow">02 / TELEMETRY</p><h2 id="health-title">📡 当前页设备回执</h2><small>仅统计当前显示页，不代表全屋在线率。</small></div><p id="health">未读取</p></section>
+<section aria-labelledby="devices-title"><div class="section-heading device-heading"><div><p class="eyebrow">03 / INVENTORY</p><h2 id="devices-title">🎛️ 设备空间</h2></div><div class="line pager"><button id="prev" disabled>← 上一页</button><button id="next" disabled>下一页 →</button></div></div><div id="devices" class="grid" aria-live="polite"></div></section>
+<section class="panel scenes" aria-labelledby="scenes-title"><p class="eyebrow">04 / SCENES</p><h2 id="scenes-title">🎬 固定场景</h2><p>此页面只读取场景名称，不执行联动。</p><ul id="scenes"></ul></section>
+<footer><span class="footer-brand">MHomeBento</span><span>🛡️ 状态来自已授权后端回执，不代表独立物理验证。控制需另行授权 MCP 客户端。</span></footer>
 </main></body></html>
