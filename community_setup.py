@@ -3,11 +3,13 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import sys
 import unicodedata
-from community_backend import MijiaProvider, BridgeError, HOME
+from community_backend import (MijiaProvider, BridgeError, HOME, check_identity,
+                               check_community_mcp_runtime)
 from private_files import private_directory, verify_private, write_private_new, PrivateFileError
 
 def physical(value, *, new=False):
@@ -67,6 +69,52 @@ def coverage(exe, state, home, confirm):
     if not confirm:
         raise BridgeError("Confirm owner-operated read before checking private household coverage")
     return MijiaProvider(settings(exe, state, home), Path.cwd()).coverage()
+
+def switch_read_compare(config_path,device_id,confirm_owner_read):
+    """One explicitly selected enrolled switch; no ordinary audit changes."""
+    if confirm_owner_read is not True:
+        raise BridgeError("Confirm owner-operated read before comparing switch channels")
+    if not isinstance(device_id,str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}",device_id):
+        raise BridgeError("Choose an exact enrolled device ID")
+    path=physical(config_path)
+    verify_private(path.parent,directory=True)
+    verify_private(path)
+    info=path.stat()
+    if info.st_nlink!=1 or info.st_size>1024*1024:
+        raise BridgeError("Use a bounded owner-private configuration file")
+    def unique_object(pairs):
+        result={}
+        for key,value in pairs:
+            if key in result:raise BridgeError("Ambiguous configuration keys")
+            result[key]=value
+        return result
+    with path.open("rb") as file:
+        raw=file.read(1024*1024+1)
+    if len(raw)>1024*1024:
+        raise BridgeError("Configuration exceeds safety bound")
+    config=json.loads(raw.decode("utf-8"),object_pairs_hook=unique_object)
+    if (not isinstance(config,dict) or config.get("backend")!="community_cloud" or
+            config.get("experimental_mi_home") is not True or config.get("allow_writes") is not False):
+        raise BridgeError("Switch comparison requires a read-only community configuration")
+    devices=config.get("devices")
+    if not isinstance(devices,list) or not 1<=len(devices)<=10000:
+        raise BridgeError("Select an exact enrolled switch from the existing configuration")
+    seen=set();backend_seen=set();selected=None
+    for device in devices:
+        if not isinstance(device,dict):raise BridgeError("Invalid enrollment")
+        check_identity(device)
+        ident=device.get("id")
+        if (not isinstance(ident,str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}",ident) or
+                ident in seen or device["community_did"] in backend_seen):
+            raise BridgeError("Ambiguous configured device enrollment")
+        seen.add(ident);backend_seen.add(device["community_did"])
+        if ident==device_id:selected=device
+    if selected is None or selected["category"]!="switch" or selected["kind"]!="switch":
+        raise BridgeError("Choose one exact enrolled switch")
+    # Local gateway SDK preflight before even the provider's version command.
+    check_community_mcp_runtime()
+    return MijiaProvider(config,path.parent).compare_switch_reads(selected)
+
 
 def label(value):
     """Never allow upstream labels to inject terminal escape or bidi controls."""
@@ -179,7 +227,25 @@ def main(argv=None):
             q.add_argument("--dir",required=True,type=Path)
             q.add_argument("--home-id",required=True)
             q.add_argument("--apply",action="store_true")
+    q=sub.add_parser("switch-read-compare",help="Explicit owner-only, value-free channel receipt comparison")
+    q.add_argument("--config",required=True,type=Path)
+    q.add_argument("--device-id",required=True)
+    q.add_argument("--confirm-owner-read",action="store_true")
     a=p.parse_args(argv)
+    if a.command=="switch-read-compare":
+        try:
+            out=switch_read_compare(a.config,a.device_id,a.confirm_owner_read)
+            print(json.dumps(out,ensure_ascii=False,indent=2))
+            return 0 if out["comparison_complete"] else 1
+        except (BridgeError,PrivateFileError,OSError,ValueError,TypeError,AttributeError,KeyError,EOFError,KeyboardInterrupt) as exc:
+            # No raw exception/path/identifier. A non-completed transport
+            # cannot be turned into fake per-channel results.
+            category=exc.category if isinstance(exc,BridgeError) else "unclassified"
+            print(json.dumps({"status":"not_completed","comparison_complete":False,
+                              "failure_category":category,"physical_verification":False,
+                              "root_cause_verified":False,"control_commands_sent":0,
+                              "note":"Comparison stopped or refused; no automatic retry. Check explicit owner consent, exact private read-only enrollment and local gateway environment."}),file=sys.stderr)
+            return 2
     try:
         if a.command == "homes":
             out = homes(a.executable, a.state_dir, a.confirm_owner)

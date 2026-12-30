@@ -34,8 +34,7 @@ class CommunityTests(unittest.TestCase):
         p._private = Mock()
         # Keep step-validation unit tests independent from transport. Actual
         # stdio lifecycle and exact call sequencing are tested separately.
-        def drive(d):
-            steps=p._read_steps(d)
+        def drive_steps(steps):
             result=None
             try:
                 while True:
@@ -47,7 +46,11 @@ class CommunityTests(unittest.TestCase):
                     result=p.call(name,args)
             finally:
                 steps.close()
-        p._read_transaction=drive
+        p._read_transaction=lambda d:drive_steps(p._read_steps(d))
+        async def fake_session(steps,timeout):
+            self.assertEqual(timeout,90)
+            return drive_steps(steps)
+        p._session_steps=fake_session
         return p
 
     def test_read_failure_scope_and_categories(self):
@@ -475,6 +478,109 @@ class CommunityTests(unittest.TestCase):
         with patch("community_backend.public_spec_metadata",return_value=[dict(pub[0],service="fan"),*pub[1:]]):
             self.assertEqual(p.read(candidate_rows([row],HOME)[0])["state"],"unknown")
         self.assertEqual(p.call.call_count,2)
+
+    def compare_fixture(self,sids=(2,3,4)):
+        row=dict(LIGHT,did="private_switch",name="PRIVATE ROOM",spec_type="urn:miot-spec-v2:device:switch:0000A003:yoohoo-test:1")
+        props=[{"name":f"on-{sid}","type":"bool","rw":"r","method":{"siid":sid,"piid":1}} for sid in sids]
+        pub=[{"service":"switch","property":"on","siid":sid,"piid":1,"format":"bool"} for sid in sids]
+        return row,{"spec_type":row["spec_type"],"properties":props},pub,candidate_rows([row],HOME)[0]
+
+    def test_explicit_switch_compare_distinguishes_timeout_offline_and_unknown(self):
+        row,flat,pub,d=self.compare_fixture()
+        grouped={"on-2":"<读取失败: code: -704053036, message: PRIVATE>",
+                 "on-3":"<读取失败: code: -704042011, message: PRIVATE>",
+                 "on-4":"<读取失败: code: -987654321, message: PRIVATE>",
+                 "private-other-key":"PRIVATE"}
+        replies=[[row],flat,grouped,[row],flat,{"on-2":True},
+                 [row],flat,{"on-3":None},[row],flat,{}]
+        p=self.provider(replies)
+        with patch("community_backend.public_spec_metadata",return_value=pub):
+            report=p.compare_switch_reads(d)
+        self.assertTrue(report["comparison_complete"])
+        self.assertFalse(report["root_cause_verified"])
+        self.assertFalse(report["physical_verification"])
+        self.assertEqual(report["control_commands_sent"],0)
+        self.assertEqual(report["provider_property_requests"],{"grouped":1,"individual":3})
+        self.assertEqual(report["arms"]["grouped"]["provider_failure_reasons"],
+                         {"reported_timeout":1,"reported_device_offline":1,"unclassified":1})
+        self.assertEqual(report["arms"]["individual"]["channel_receipt_counts"],
+                         {"valid_channel_value":1,"null_channel_value":1,"missing_channel_value":1})
+        self.assertEqual(report["comparison"],{"valid_in_both":0,"grouped_only_valid":0,
+                         "individual_only_valid":1,"neither_valid":2,"same_status_and_reason":0})
+        args=[x.args[1]["prop_names"] for x in p.call.call_args_list if x.args[0]=="get_device_properties"]
+        self.assertEqual(args,[["on-2","on-3","on-4"],["on-2"],["on-3"],["on-4"]])
+        self.assertEqual(p.call.call_count,12)
+        raw=json.dumps(report)
+        for private in ("PRIVATE","private_switch","private-other-key",HOME,"attributes","switch_channel_states"):
+            self.assertNotIn(private,raw)
+
+    def test_switch_compare_stops_without_request_on_offline_unknown_unverified_or_too_many(self):
+        row,flat,pub,d=self.compare_fixture()
+        for online,reason in [(False,"directory_reported_offline"),(None,"directory_online_unknown")]:
+            p=self.provider([[dict(row,isOnline=online)]])
+            out=p.compare_switch_reads(d)
+            self.assertEqual(out["reason"],reason)
+            self.assertFalse(out["comparison_complete"])
+            self.assertEqual(out["provider_property_requests"],{"grouped":0,"individual":0})
+            self.assertEqual(p.call.call_count,1)
+        for bad_pub,reason in [([],"no_verified_channel_contract"),(OSError("PRIVATE"),"public_spec_unavailable")]:
+            p=self.provider([[row],flat])
+            with patch("community_backend.public_spec_metadata",
+                    side_effect=bad_pub if isinstance(bad_pub,Exception) else None,
+                    return_value=bad_pub if isinstance(bad_pub,list) else None):
+                out=p.compare_switch_reads(d)
+            self.assertEqual(out["reason"],reason)
+            self.assertEqual(p.call.call_count,2)
+        row,flat,pub,d=self.compare_fixture((2,3,4,5))
+        p=self.provider([[row],flat])
+        with patch("community_backend.public_spec_metadata",return_value=pub):
+            out=p.compare_switch_reads(d)
+        self.assertEqual(out["reason"],"channel_count_outside_diagnostic_limit")
+        self.assertEqual(p.call.call_count,2)
+
+    def test_switch_compare_stops_on_permission_service_or_transport_failure(self):
+        row,flat,pub,d=self.compare_fixture((2,3))
+        for code in (-10005,-10020,-10001):
+            p=self.provider([[row],flat,{"on-2":f"<读取失败: code: {code}, message: PRIVATE>","on-3":True}])
+            with patch("community_backend.public_spec_metadata",return_value=pub):
+                out=p.compare_switch_reads(d)
+            self.assertFalse(out["comparison_complete"])
+            self.assertEqual(out["reason"],"provider_reported_permission_or_service_failure")
+            self.assertEqual(p.call.call_count,3)
+        p=self.provider([[row],flat,{"on-2":True,"on-3":False},
+                         [row],flat,{"on-2":"<读取失败: code: -704010000, message: PRIVATE>"}])
+        with patch("community_backend.public_spec_metadata",return_value=pub):
+            out=p.compare_switch_reads(d)
+        self.assertFalse(out["comparison_complete"])
+        self.assertEqual(out["provider_property_requests"],{"grouped":1,"individual":1})
+        self.assertEqual(p.call.call_count,6)
+        p=self.provider([[row],flat,TimeoutError("PRIVATE")])
+        with patch("community_backend.public_spec_metadata",return_value=pub):
+            with self.assertRaises(BridgeError) as caught:p.compare_switch_reads(d)
+        self.assertEqual(caught.exception.category,"provider_timeout")
+        self.assertNotIn("PRIVATE",str(caught.exception))
+        self.assertEqual(p.call.call_count,3)
+
+    def test_switch_compare_rechecks_exact_contract_before_each_individual(self):
+        row,flat,pub,d=self.compare_fixture((2,3))
+        group={"on-2":True,"on-3":False}
+        changed=dict(flat,properties=[dict(flat["properties"][0],name="on-2-1"),flat["properties"][1]])
+        p=self.provider([[row],flat,group,[row],flat,{"on-2":True},[row],changed])
+        with patch("community_backend.public_spec_metadata",return_value=pub):
+            out=p.compare_switch_reads(d)
+        self.assertFalse(out["comparison_complete"])
+        self.assertEqual(out["reason"],"verified_channel_contract_changed")
+        self.assertEqual(out["provider_property_requests"],{"grouped":1,"individual":1})
+        self.assertNotIn("comparison",out)
+        self.assertEqual(p.call.call_count,8)
+        p=self.provider([[row],flat,group,[dict(row,model="private_changed")]])
+        with patch("community_backend.public_spec_metadata",return_value=pub):
+            with self.assertRaises(BridgeError) as caught:p.compare_switch_reads(d)
+        self.assertEqual(caught.exception.category,"provider_read_failed")
+        self.assertEqual(p.call.call_count,4)
+        p=self.provider([])
+        with self.assertRaises(BridgeError):p.compare_switch_reads(candidate_rows([LIGHT],HOME)[0])
+        p.call.assert_not_called()
 
     def test_night_light_public_measurements_not_on_off(self):
         row=dict(LIGHT,spec_type="urn:miot-spec-v2:device:night-light:0000A0AB:yeelink-nl1:1")

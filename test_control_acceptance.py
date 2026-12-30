@@ -23,6 +23,8 @@ class PilotTests(unittest.TestCase):
         h.init(self.root)
         self.cfg = json.loads((self.root / "config.json").read_text(encoding="utf-8"))
         self.cfg["allow_writes"] = True
+        self.cfg["devices"][0]["allowed_ops"].append("color_temperature")
+        self.cfg["devices"].append({"id":"ordinary_fan","kind":"fan","name":"Private fan","room":"Private room","allowed_ops":["power","percentage"]})
         self.server = HTTPServer(("127.0.0.1", 0), h.Handler)
         host = f"127.0.0.1:{self.server.server_port}"
         self.cfg["allowed_hosts"] = [host]
@@ -37,10 +39,10 @@ class PilotTests(unittest.TestCase):
         self.control = self.root / "control.token"
         self.gateway.backend.set = MagicMock(wraps=self.gateway.backend.set)
 
-    def cli(self, *args, token=None, device=None, demo=True):
+    def cli(self, *args, token=None, device=None, demo=True, operation="power", desired="on"):
         cmd = [sys.executable, str(Path(pilot.__file__).resolve()), "--url", self.url,
                "--control-token-file", str(token or self.control), "--device", device or self.device,
-               "--target", "on"]
+               "--operation", operation, "--target", str(desired)]
         if demo:
             cmd.append("--demo")
         cmd.extend(args)
@@ -146,6 +148,120 @@ class PilotTests(unittest.TestCase):
         self.assertFalse(r["gateway_command_readback_matches"])
         self.gateway.backend.set.assert_called_once()
 
+    def set_demo_state(self, device, **attrs):
+        self.gateway.backend.states[device]["state"] = "on"
+        self.gateway.backend.states[device]["attributes"].update(attrs)
+
+    def execute_setting(self, operation, desired, answer=lambda _: "YES", device=None):
+        link = pilot.PilotLink(self.url, self.control, demo=True)
+        return pilot.run_setting_pilot(link, device or self.device, operation, desired,
+                                       apply=True, ask=answer, show=lambda _: None)
+
+    def test_real_cli_setting_preview_off_and_wrong_device_refused(self):
+        self.assertEqual(json.loads(self.cli(operation="brightness", desired=60).stdout)["status"], "preflight_refused")
+        self.set_demo_state(self.device, brightness=102)
+        p = self.cli(operation="brightness", desired=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        r = json.loads(p.stdout)
+        self.assertEqual(r["before_gateway_value"], 40)
+        self.assertEqual(r["requested_value"], 60)
+        self.assertEqual(r["unit"], "%")
+        self.assertEqual(r["status"], "preview_ready")
+        self.assertEqual(r["command_dispatch"], "not_attempted")
+        self.assertNotIn(self.device, p.stdout)
+        self.assertNotIn(self.control.read_text().strip(), p.stdout)
+        self.assertNotEqual(self.cli(operation="percentage", desired=30).returncode, 0)
+        self.assertNotEqual(self.cli(operation="brightness", desired=101).returncode, 0)
+        self.assertNotEqual(self.cli("--apply", operation="brightness", desired=60).returncode, 0)
+        self.gateway.backend.set.assert_not_called()
+
+    def test_brightness_percentage_and_kelvin_exact_setting_demo(self):
+        self.set_demo_state(self.device, brightness=102, color_temp_kelvin=3000)
+        self.set_demo_state("ordinary_fan", percentage=25)
+        for device, op, desired, old, unit in [
+            (self.device, "brightness", 60, 40, "%"),
+            ("ordinary_fan", "percentage", 50, 25, "%"),
+            (self.device, "color_temperature", 4500, 3000, "K"),
+        ]:
+            with self.subTest(op=op):
+                # Test-only simulated clock cooldown, not used in product.
+                self.gateway.last_write.clear()
+                self.gateway.backend.set.reset_mock()
+                r = self.execute_setting(op, desired, device=device)
+                self.assertEqual(r["status"], "simulation_match")
+                self.assertEqual(r["before_gateway_value"], old)
+                self.assertEqual(r["after_gateway_value"], desired)
+                self.assertEqual(r["unit"], unit)
+                self.assertFalse(r["physical_numeric_verification"])
+                self.gateway.backend.set.assert_called_once()
+
+    def test_setting_state_drift_and_missing_numeric_refused(self):
+        self.set_demo_state(self.device, brightness=102)
+        def changed(_):
+            self.gateway.backend.states[self.device]["state"] = "off"
+            return "YES"
+        self.assertEqual(self.execute_setting("brightness", 60, changed)["status"], "preflight_refused")
+        self.set_demo_state(self.device, brightness=True)
+        self.assertEqual(self.execute_setting("brightness", 60)["status"], "preflight_refused")
+        self.set_demo_state("ordinary_fan", percentage="30")
+        self.assertEqual(self.execute_setting("percentage", 60, device="ordinary_fan")["status"], "preflight_refused")
+        self.gateway.backend.set.assert_not_called()
+
+    def test_setting_cancel_same_target_and_drift(self):
+        self.set_demo_state(self.device, brightness=102)
+        self.assertEqual(self.execute_setting("brightness", 40)["status"], "already_in_requested_state")
+        self.assertEqual(self.execute_setting("brightness", 60, lambda _: "no")["status"], "cancelled")
+        def changed(_):
+            self.set_demo_state(self.device, brightness=128)
+            return "YES"
+        self.assertEqual(self.execute_setting("brightness", 60, changed)["status"], "preflight_refused")
+        self.gateway.backend.set.assert_not_called()
+
+    def test_setting_uncertain_dispatch_no_retry(self):
+        self.set_demo_state("ordinary_fan", percentage=25)
+        self.gateway.backend.set.side_effect = OSError("private provider failure")
+        r = self.execute_setting("percentage", 50, device="ordinary_fan")
+        self.assertEqual(r["status"], "dispatch_uncertain")
+        self.gateway.backend.set.assert_called_once()
+
+    @unittest.skipIf(os.name == "nt", "POSIX PTY integration only")
+    def test_actual_cli_setting_one_demo_action(self):
+        import pty
+        import select
+        import time
+        self.set_demo_state("ordinary_fan", percentage=25)
+        master, slave = pty.openpty()
+        proc = None
+        try:
+            proc = subprocess.Popen([sys.executable, str(Path(pilot.__file__).resolve()), "--url", self.url,
+                                     "--control-token-file", str(self.control), "--device", "ordinary_fan",
+                                     "--operation", "percentage", "--target", "50", "--demo", "--apply"],
+                                    stdin=slave, stderr=slave, stdout=subprocess.PIPE, env=dict(os.environ, PYTHONUTF8="1"))
+            os.close(slave)
+            slave = None
+            prompt = b""
+            until = time.monotonic()+20
+            while b"YES" not in prompt and time.monotonic()<until:
+                readable, _, _ = select.select([master], [], [], 0.25)
+                if readable:
+                    prompt += os.read(master, 4096)
+            self.assertIn(b"YES", prompt)
+            os.write(master, b"YES\n")
+            out, _ = proc.communicate(timeout=20)
+            self.assertEqual(proc.returncode, 0)
+            report = json.loads(out)
+            self.assertEqual(report["status"], "simulation_match")
+            self.assertEqual(report["after_gateway_value"], 50)
+            self.gateway.backend.set.assert_called_once()
+            self.assertNotIn(b"ordinary_fan", out)
+        finally:
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.communicate(timeout=5)
+            os.close(master)
+            if slave is not None:
+                os.close(slave)
+
     def test_wrong_backend_never_permits_cloud_or_implicit_demo(self):
         link = pilot.PilotLink(self.url, self.control, demo=False)
         with patch.object(pilot.ManualControlLink, "check_manual", return_value={
@@ -202,6 +318,100 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(r["status"], "owner_observation_unverified")
         self.assertFalse(r["owner_observation_matches"])
         link.control_once.assert_called_once()
+
+
+class SettingObservationTests(unittest.TestCase):
+    def link(self, *, returned=153, fresh=60):
+        link = MagicMock()
+        link.demo = False
+        link.backend = "ha"
+        identity = ("lamp", "light", "ha", "secret name", "secret room")
+        bounds = (1, 100, 1)
+        link.exact_setting_snapshot.side_effect = [(identity, 40, bounds), (identity, 40, bounds), (identity, fresh, bounds)]
+
+        def control(device, op, val, confirm):
+            self.assertEqual((device, op, val), ("lamp", "brightness", 60))
+            if not confirm("⚠️ secret room / secret name [lamp] · brightness = 60"):
+                return {"status": "cancelled"}
+            return {"device_id": device, "status": "state_matches",
+                    "reported_state": {"state": "on", "attributes": {"brightness": returned}}}
+        link.control_once.side_effect = control
+        return link
+
+    def run_setting(self, link, answers):
+        seq = iter(answers)
+        return pilot.run_setting_pilot(link, "lamp", "brightness", 60, apply=True, ask=lambda _: next(seq), show=lambda _: None)
+
+    def test_matching_app_and_power_never_verify_physical_magnitude(self):
+        link = self.link()
+        r = self.run_setting(link, ["on", "40", "YES", "on", "60"])
+        self.assertEqual(r["status"], "owner_app_match_physical_value_unverified")
+        self.assertTrue(r["owner_app_value_matches"])
+        self.assertTrue(r["owner_power_observation_matches"])
+        self.assertFalse(r["physical_verification"])
+        self.assertFalse(r["owner_observation_matches"])
+        self.assertFalse(r["physical_numeric_verification"])
+        self.assertNotIn("lamp", json.dumps(r))
+        self.assertNotIn("secret", json.dumps(r))
+
+    def test_app_mismatch_or_non_on_baseline_stops(self):
+        for answers in (["on", "40%"], ["unknown", "40"]):
+            with self.subTest(answers=answers):
+                link = self.link()
+                r = self.run_setting(link, answers)
+                self.assertEqual(r["status"], "owner_baseline_unverified")
+                link.control_once.assert_not_called()
+
+    def test_after_app_mismatch_and_gateway_mismatch_not_success(self):
+        r = self.run_setting(self.link(), ["on", "40", "YES", "on", "59"])
+        self.assertEqual(r["status"], "owner_observation_unverified")
+        r = self.run_setting(self.link(returned=150), ["on", "40", "YES"])
+        self.assertEqual(r["status"], "gateway_readback_unverified")
+        r = self.run_setting(self.link(fresh=59), ["on", "40", "YES"])
+        self.assertEqual(r["status"], "gateway_readback_unverified")
+
+    def test_ha_fan_integer_lattice_and_metadata_conflicts(self):
+        for attrs in ({"speed_count":4}, {"percentage_step":25.0}, {"speed_count":4,"percentage_step":25}):
+            self.assertEqual(pilot.ha_fan_bounds({"attributes":attrs}, (1,100,1)), (25,100,25))
+        self.assertEqual(pilot.ha_fan_bounds({"attributes":{"speed_count":4}}, (1,100,3)), (25,100,75))
+        for attrs in ({}, {"speed_count":3}, {"percentage_step":33.33333}, {"speed_count":4,"percentage_step":20},
+                      {"percentage_step":True}, {"percentage_step":"25"}, {"speed_count":0},
+                      {"percentage_step":float("nan")}, {"percentage_step":float("inf")}):
+            with self.subTest(attrs=attrs):
+                with self.assertRaises(LinkError):
+                    pilot.ha_fan_bounds({"attributes":attrs}, (1,100,1))
+
+    def test_ha_fan_snapshot_intersects_cap_and_checks_current_and_desired(self):
+        link = MagicMock()
+        link.backend = "ha"
+        row = {"id":"fan","kind":"fan","backend":"ha","name":"Private","room":"Private","allowed_ops":["percentage"]}
+        report = {"device":row,"currently_verified_operations":{"percentage":{"type":"integer","unit":"%","minimum":1,"maximum":100}},
+                  "read_status":"reported","physical_verification":False,"write_access":True}
+        read = {"device":row,"state":"on","attributes":{"percentage":25,"speed_count":4,"percentage_step":25.0}}
+        link.remote_tool.side_effect = [report,read]
+        link.decode_tool.side_effect = lambda x:x
+        ident, val, bounds = pilot.PilotLink.exact_setting_snapshot(link, "fan", "percentage", 75)
+        self.assertEqual((ident[0],val,bounds), ("fan",25,(25,100,25)))
+        for desired, attrs in [(60,read["attributes"]), (75,{"percentage":24,"speed_count":4}),
+                               (75,{"percentage":25,"speed_count":3})]:
+            link.remote_tool.side_effect = [report,dict(read,attributes=attrs)]
+            with self.assertRaises(LinkError):
+                pilot.PilotLink.exact_setting_snapshot(link, "fan", "percentage", desired)
+
+    def test_numeric_types_units_range_and_color_mode_fail_closed(self):
+        for cap in [{"type":"integer","minimum":1,"maximum":100,"unit":"K"},
+                    {"type":"integer","minimum":True,"maximum":100,"unit":"%"},
+                    {"type":"integer","minimum":1,"maximum":100,"unit":"%","step":0}]:
+            with self.assertRaises(LinkError):
+                pilot.setting_cap(cap, "brightness")
+        self.assertFalse(pilot.in_cap(54, (25,100,25)))
+        with self.assertRaises(LinkError):
+            pilot.setting_value({"state":"on","attributes":{"color_temp_kelvin":3000,"color_mode":"rgb"}},
+                                "color_temperature","ha")
+        self.assertEqual(pilot.setting_value({"state":"on","attributes":{"color_temp_kelvin":3000,"color_mode":"color_temp"}},
+                                "color_temperature","ha"), 3000)
+        with self.assertRaises(LinkError):
+            pilot.setting_value({"state":"on","attributes":{"percentage":30}}, "percentage","miot_lan")
 
 
 if __name__ == "__main__":

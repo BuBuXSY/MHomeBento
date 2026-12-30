@@ -75,6 +75,19 @@ python3 mhome.py --token-file /private/read.token --json audit --batch --limit 5
 
 Progress goes to stderr; stdout remains JSON. `read_diagnostic_totals` aggregates missing/null/failed/invalid typed receipts without raw error strings. No additional network request is needed. See [community diagnostics](COMMUNITY_CLOUD.md).
 
+### 🛡️ Multiple households: validate before launch
+
+Keep each household's private configuration, read token and port separate. Preflight the actual port before startup; the listener never edits the Host allowlist:
+
+```sh
+python3 mhomebento.py check --config ./config/config.json --port 9271
+python3 mhomebento.py serve --config ./config/config.json --port 9271
+# No-token read-only boundary check in another terminal (private loopback-only configuration)
+python3 startup.py verify --config ./config/config.json --port 9271
+```
+
+An old-port allowlist fails with `loopback_host_port_mismatch` before credential loading or upstream access, not Xiaomi authorization expiry. The boundary verifier requires 401 for the exact Host without a token, and 403 for unapproved Host and Origin. It does not operate appliances or prove service identity; verify the matching household's read token, version and MCP tool list separately. See [native startup and recovery](STARTUP.md).
+
 ## 🧭 Five tracks toward Mi Home app functionality
 
 The goal is broad daily terminal/MCP utility for authorized appliances. Inventory, reported observations, operation permission, and physical acceptance are separate evidence.
@@ -82,9 +95,9 @@ The goal is broad daily terminal/MCP utility for authorized appliances. Inventor
 | Track | Implementation and next step |
 |:--|:--|
 | 🔍 Compatibility and diagnostics | Read-only gateway indicator/illuminance candidates, exact specifications and anonymized provider failure categories; continue model-specific verification |
-| 📊 [Model/property capability matrix](CAPABILITY_MATRIX.md) | Offline counts for reported, unsampled, candidate, detected and currently permitted capabilities without device identifiers |
-| 🧭 [Exact read diagnostics](CAPABILITY_MATRIX.md) | Separate public-spec exclusions, typed receipts, exact channel timeouts and directory availability; reconcile counted diagnostics and full enrolled-scope read-only surveys without extra reads or inferred faults |
-| 🎛️ [Low-risk control acceptance](CONTROL_ACCEPTANCE.md) | Local preview, one owner-confirmed ordinary light/fan power action, fresh readback and owner App/physical comparison; no community cloud writes |
+| 📊 [Model/property capability matrix](CAPABILITY_MATRIX.md) | Offline counts and snapshot comparisons by exact model/version/field; cohort changes neither identify the same devices nor prove recovery |
+| 🧭 [Exact read diagnostics](COMMUNITY_CLOUD.md) | Distinguish public-spec exclusions, typed receipts, channel timeouts and directory availability; optional owner-operated single-device grouped/individual comparison, with no added routine audit calls or automatic retries |
+| 🎛️ [Low-risk control acceptance](CONTROL_ACCEPTANCE.md) | Local preview, one owner-confirmed already-authorized ordinary light/fan power, brightness, color temperature or fan percentage action where verified; fresh readback and App comparison, no physical numeric claim or cloud writes |
 | 📜 [Local event history](EVENT_HISTORY.md) / [Scene editing](SCENE_PREVIEW.md) | Bounded foreground watcher review, private anonymized archive/emoji summary and offline fixed light/fan scene add/replace/remove proposals; no cloud pushes or execution |
 | 🧩 [Official capability roadmap](OFFICIAL_CAPABILITIES.md) | Evidence, gaps and acceptance gates for pairing, sharing, firmware, scenes, consumables and product-specific features |
 

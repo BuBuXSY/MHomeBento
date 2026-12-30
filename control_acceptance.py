@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Owner-operated one-device power pilot; preview by default, never cloud writes."""
+"""Owner-operated one-device control pilot; preview by default, never cloud writes."""
 import argparse
 import json
 import sys
@@ -13,6 +13,96 @@ from mhomebento import ID_RE
 KINDS = {"light", "fan"}
 REAL_BACKENDS = {"ha": "xiaomi_home_only", "miot_lan": "experimental_mi_home"}
 STATES = {"on", "off"}
+SETTINGS = {
+    "brightness": ("light", "%", 1, 100),
+    "percentage": ("fan", "%", 1, 100),
+    "color_temperature": ("light", "K", 1800, 7000),
+}
+
+
+def integer_value(raw, operation):
+    """No float, bool, guessed units or arbitrary owner text in receipts."""
+    _, _, low, high = SETTINGS[operation]
+    if isinstance(raw, str):
+        raw = raw.strip()
+        if len(raw) > 4 or not raw.isascii() or not raw.isdecimal():
+            raise ValueError("Enter a bounded integer in the stated unit")
+        raw = int(raw)
+    if type(raw) is not int or not low <= raw <= high:
+        raise ValueError("Setting outside allowed range")
+    return raw
+
+
+def setting_cap(cap, operation):
+    """Validate the exact current verified unit and range, including step."""
+    _, unit, lower, upper = SETTINGS[operation]
+    if not isinstance(cap, dict) or cap.get("type") != "integer" or cap.get("unit") != unit or "const" in cap:
+        raise LinkError("Expected verified setting type and unit missing")
+    lo, hi, step = cap.get("minimum"), cap.get("maximum"), cap.get("step", 1)
+    if (not all(type(x) is int for x in (lo, hi, step)) or not lower <= lo <= hi <= upper
+            or not 1 <= step <= hi-lo+1):
+        raise LinkError("Invalid verified setting bounds")
+    return lo, hi, step
+
+
+def in_cap(value, bounds):
+    lo, hi, step = bounds
+    return type(value) is int and lo <= value <= hi and (value-lo) % step == 0
+
+
+def ha_fan_bounds(readback, cap_bounds):
+    """Require explicit integer-compatible HA fan metadata; never guess discrete levels."""
+    attrs = readback.get("attributes", {})
+    if not isinstance(attrs, dict):
+        raise LinkError("Fan setting granularity unavailable")
+    candidates = []
+    if "speed_count" in attrs:
+        n = attrs["speed_count"]
+        if type(n) is not int or not 1 <= n <= 100 or 100 % n:
+            raise LinkError("Fan speed count is not an exact integer percentage lattice")
+        candidates.append(100 // n)
+    if "percentage_step" in attrs:
+        step = attrs["percentage_step"]
+        if (type(step) not in (int, float) or not 1 <= step <= 100
+                or step != int(step) or 100 % int(step)):
+            raise LinkError("Fan step is not an exact integer percentage lattice")
+        candidates.append(int(step))
+    if not candidates or len(set(candidates)) != 1:
+        raise LinkError("Fan setting granularity unverified or inconsistent")
+    step = candidates[0]
+    eligible = [v for v in range(step, 101, step) if in_cap(v, cap_bounds)]
+    if not eligible:
+        raise LinkError("Fan lattice has no verified setting")
+    return eligible[0], eligible[-1], eligible[1]-eligible[0] if len(eligible)>1 else 1
+
+
+def setting_value(readback, operation, backend):
+    """Strict fresh on-state + typed provider field, normalized using gateway units."""
+    if not isinstance(readback, dict) or readback.get("state") != "on":
+        raise LinkError("Setting inspection requires a device already on")
+    attrs = readback.get("attributes")
+    if not isinstance(attrs, dict):
+        raise LinkError("Verified numerical readback required")
+    if backend == "miot_lan":
+        verified = readback.get("verified_miot_ranges")
+        if not isinstance(verified, dict) or not isinstance(verified.get(operation), dict):
+            raise LinkError("Exact MIoT property readback unavailable")
+    if operation == "brightness":
+        raw = attrs.get("brightness")
+        if type(raw) is not int or not 1 <= raw <= 255:
+            raise LinkError("Brightness scale unavailable")
+        return integer_value(round(raw*100/255), operation)
+    if operation == "color_temperature":
+        # HA may retain a previous kelvin value in RGB mode; don't treat that as a current measurement.
+        if backend == "ha" and attrs.get("color_mode") != "color_temp":
+            raise LinkError("HA light not in verified active color-temperature mode")
+        raw = attrs.get("color_temp_kelvin")
+    else:
+        raw = attrs.get("percentage")
+    if type(raw) is not int:
+        raise LinkError("Typed integer setting readback required")
+    return integer_value(raw, operation)
+
 
 
 def local_endpoint(url):
@@ -66,6 +156,139 @@ class PilotLink(ManualControlLink):
         if tuple(observed.get(k) for k in ("id", "kind", "backend", "name", "room")) != identity or state not in STATES:
             raise LinkError("Exact current on/off state not confirmed")
         return identity, state
+
+
+    def exact_setting_snapshot(self, device, operation, desired):
+        """Ordinary, already-on device; exact capability and current readback."""
+        kind = SETTINGS[operation][0]
+        args = {"device_id": device}
+        report = self.decode_tool(self.remote_tool("get_device_compatibility", args))
+        target = report.get("device", {})
+        caps = report.get("currently_verified_operations", {})
+        enrolled = target.get("allowed_ops")
+        if (target.get("id") != device or target.get("kind") != kind or target.get("backend") != self.backend
+                or not isinstance(target.get("name"), str) or not isinstance(target.get("room"), str)
+                or report.get("read_status") != "reported" or report.get("physical_verification") is not False
+                or report.get("write_access") is not True or not isinstance(enrolled, list) or operation not in enrolled
+                or not isinstance(caps, dict)):
+            raise LinkError("Ordinary exact device and verified setting permission required")
+        bounds = setting_cap(caps.get(operation), operation)
+        if not in_cap(desired, bounds):
+            raise LinkError("Requested setting outside verified range or step")
+        readback = self.decode_tool(self.remote_tool("get_device_state", args))
+        keys = ("id", "kind", "backend", "name", "room")
+        identity = tuple(target[k] for k in keys)
+        observed = readback.get("device", {})
+        if tuple(observed.get(k) for k in keys) != identity:
+            raise LinkError("Device identity changed")
+        val = setting_value(readback, operation, self.backend)
+        if self.backend == "ha" and operation == "percentage":
+            bounds = ha_fan_bounds(readback, bounds)
+            if not in_cap(desired, bounds):
+                raise LinkError("Requested setting is not a verified fan speed percentage")
+        if self.backend == "miot_lan":
+            observed_bounds = readback["verified_miot_ranges"][operation]
+            if any(type(observed_bounds.get(k)) is not int for k in ("minimum", "maximum", "step")) or tuple(
+                    observed_bounds.get(k) for k in ("minimum", "maximum", "step")) != bounds:
+                raise LinkError("MIoT verified range changed")
+        if not in_cap(val, bounds):
+            raise LinkError("Current setting outside verified range or step")
+        return identity, val, bounds
+
+
+def run_setting_pilot(link, device, operation, desired, *, apply=False, ask=input, show=lambda s: print(s, file=sys.stderr)):
+    """Exact numerical gateway/App comparison; physical magnitude never asserted."""
+    if not isinstance(device, str) or not ID_RE.fullmatch(device) or operation not in SETTINGS:
+        raise ValueError("Invalid ordinary device or setting")
+    desired = integer_value(desired, operation)
+    unit = SETTINGS[operation][1]
+    receipt = {"schema_version": 2, "operation": operation, "requested_value": desired, "unit": unit,
+               "simulation": link.demo, "physical_verification": False, "owner_observation_matches": False,
+               "owner_app_value_matches": False, "owner_power_observation_matches": False,
+               "physical_numeric_verification": False, "command_dispatch": "not_attempted",
+               "status": "preflight_refused"}
+    authorized = False
+
+    def finish(status):
+        receipt["status"] = status
+        return receipt
+
+    def power_observation(prompt):
+        value = ask(prompt).strip().lower()
+        return value if value in STATES else "unknown"
+
+    def app_observation(prompt):
+        try:
+            return integer_value(ask(prompt), operation)
+        except ValueError:
+            return "unknown"
+
+    try:
+        link.check_manual()
+        identity, before, bounds = link.exact_setting_snapshot(device, operation, desired)
+        receipt.update(backend=link.backend, device_kind=identity[1], before_gateway_value=before,
+                       before_gateway_state="on", verified_range={"minimum": bounds[0], "maximum": bounds[1], "step": bounds[2]})
+        if before == desired:
+            return finish("already_in_requested_state")
+        if not apply:
+            return finish("preview_ready")
+        show(f"⚠️ 本次仅一项设置：{safe(identity[4])} / {safe(identity[3])} [{safe(device)}] · {operation} {before}{unit} → {desired}{unit}")
+        if not link.demo:
+            show("确认普通灯/风扇当前已开启、环境安全；仅本次设置，不会自动恢复。物理数值不凭肉眼估算。")
+            receipt["owner_before_physical"] = power_observation("现场设备电源观察（on/off/unknown）：")
+            receipt["owner_before_app"] = app_observation(f"米家 App 当前显示设置（整数 {unit}，unknown 表示不清楚）：")
+            if receipt["owner_before_physical"] != "on" or receipt["owner_before_app"] != before:
+                return finish("owner_baseline_unverified")
+
+        def confirmation(prompt):
+            nonlocal authorized
+            expected = f"⚠️ {safe(identity[4])} / {safe(identity[3])} [{safe(device)}] · {safe(operation)} = {safe(desired)}"
+            if prompt != expected:
+                raise LinkError("Target changed")
+            show(prompt)
+            if ask("确认这一次操作请输入 YES（其他输入取消）：").strip() != "YES":
+                return False
+            fresh_identity, fresh_before, fresh_bounds = link.exact_setting_snapshot(device, operation, desired)
+            if (fresh_identity, fresh_before, fresh_bounds) != (identity, before, bounds):
+                raise LinkError("Target or setting changed; no operation")
+            authorized = True
+            receipt["command_dispatch"] = "possibly_attempted"
+            return True
+
+        result = link.control_once(device, operation, desired, confirmation)
+        if not authorized:
+            return finish("cancelled" if result.get("status") == "cancelled" else "preflight_refused")
+        if result.get("device_id") != device:
+            return finish("dispatch_uncertain")
+        receipt["command_dispatch"] = "receipt_received"
+        try:
+            matched = (result.get("status") == "state_matches"
+                       and setting_value(result.get("reported_state"), operation, link.backend) == desired)
+        except (LinkError, ValueError):
+            matched = False
+        receipt["gateway_command_readback_matches"] = matched
+        if not matched:
+            return finish("gateway_readback_unverified")
+        after_identity, after, after_bounds = link.exact_setting_snapshot(device, operation, desired)
+        if after_identity != identity or after_bounds != bounds:
+            return finish("gateway_readback_unverified")
+        receipt.update(after_gateway_value=after, after_gateway_state="on")
+        if after != desired:
+            return finish("gateway_readback_unverified")
+        if link.demo:
+            return finish("simulation_match")
+        receipt["owner_after_physical"] = power_observation("现场设备电源观察（on/off/unknown）：")
+        receipt["owner_after_app"] = app_observation(f"米家 App 当前显示设置（整数 {unit}，unknown 表示不清楚）：")
+        receipt["owner_app_value_matches"] = receipt["owner_after_app"] == desired
+        receipt["owner_power_observation_matches"] = receipt["owner_after_physical"] == "on"
+        if not receipt["owner_app_value_matches"] or not receipt["owner_power_observation_matches"]:
+            return finish("owner_observation_unverified")
+        # Report self-entered App setting and on-state evidence only.
+        return finish("owner_app_match_physical_value_unverified")
+    except (LinkError, ValueError, KeyError, TypeError, AttributeError, OSError, EOFError, KeyboardInterrupt):
+        if receipt["command_dispatch"] == "receipt_received":
+            return finish("owner_observation_unverified" if receipt.get("after_gateway_value") == desired else "gateway_readback_unverified")
+        return finish("dispatch_uncertain" if authorized else "preflight_refused")
 
 
 def run_pilot(link, device, desired, *, apply=False, ask=input, show=lambda s: print(s, file=sys.stderr)):
@@ -163,7 +386,8 @@ def main():
     p.add_argument("--url", default="http://127.0.0.1:9271/mcp")
     p.add_argument("--control-token-file", type=Path, required=True)
     p.add_argument("--device", required=True, help="exact enrolled ordinary light/fan ID")
-    p.add_argument("--target", choices=sorted(STATES), required=True)
+    p.add_argument("--operation", choices=["power", *SETTINGS], default="power")
+    p.add_argument("--target", required=True, help="power: on/off; other operations: integer % or K")
     p.add_argument("--apply", action="store_true", help="One action only with owner terminal confirmation; default preview")
     p.add_argument("--demo", action="store_true", help="Explicitly select a simulation-only gateway (never a real appliance)")
     a = p.parse_args()
@@ -178,12 +402,15 @@ def main():
             if not line:
                 raise EOFError()
             return line
-        receipt = run_pilot(link, a.device, a.target, apply=a.apply, ask=owner_input)
+        if a.operation == "power":
+            receipt = run_pilot(link, a.device, a.target, apply=a.apply, ask=owner_input)
+        else:
+            receipt = run_setting_pilot(link, a.device, a.operation, a.target, apply=a.apply, ask=owner_input)
     except (LinkError, ValueError, TypeError, AttributeError, OSError):
         print("❌ 预检拒绝；未执行操作。核对本机网关、私有凭证与精确设备。", file=sys.stderr)
         return 2
     print(json.dumps(receipt, ensure_ascii=False, allow_nan=False, indent=2))
-    return 0 if receipt["status"] in {"preview_ready", "simulation_match", "owner_observed_match"} else 1
+    return 0 if receipt["status"] in {"preview_ready", "simulation_match", "owner_observed_match", "owner_app_match_physical_value_unverified"} else 1
 
 
 if __name__ == "__main__":

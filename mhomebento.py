@@ -66,6 +66,21 @@ def preflight_community_runtime(config):
             category = CommunityReadRejected(exc.category).category
             raise Rejected("Community gateway runtime preflight failed ("+category+"). Use a separate gateway virtual environment with requirements-community.txt (mcp==1.29.0), not the provider venv.") from None
 
+def check_listener_host(config, port):
+    """A native loopback listener must accept its exact numeric Host.
+
+    Do not silently add an entry, alter allowed_origins, or broaden remote
+    access. In particular, a copied configuration from another home's port
+    must fail before loading credentials, constructing a provider or binding.
+    The container launcher has its own published-port validation.
+    """
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise Rejected("Invalid listener port")
+    hosts = config.get("allowed_hosts", ["127.0.0.1:9271", "localhost:9271"]) if isinstance(config, dict) else None
+    if (not isinstance(hosts, list) or any(not isinstance(h, str) for h in hosts)
+            or "*" in hosts or f"127.0.0.1:{port}" not in hosts):
+        raise Rejected("loopback_host_port_mismatch: configured allowed_hosts must contain the exact 127.0.0.1:<port> for this native listener. Use the configured port or review the private configuration; no access list was changed.")
+
 class LoopbackHTTPServer(HTTPServer):
     """Numeric loopback only; never share a live listener or resolve DNS."""
     allow_reuse_address = os.name != "nt"
@@ -1187,7 +1202,7 @@ def main():
     sub=p.add_subparsers(dest="command",required=True)
     i=sub.add_parser("init"); i.add_argument("--dir",type=Path,default=Path("./mhomebento-config")); i.add_argument("--mode",choices=["demo","standalone"],default="demo")
     s=sub.add_parser("serve");s.add_argument("--config",type=Path,required=True);s.add_argument("--port",type=int,default=9271)
-    c=sub.add_parser("check");c.add_argument("--config",type=Path,required=True)
+    c=sub.add_parser("check");c.add_argument("--config",type=Path,required=True);c.add_argument("--port",type=int,help="Check the exact native listener Host before launch")
     d=sub.add_parser("discover");d.add_argument("--config",type=Path,required=True);d.add_argument("--all-integrations",action="store_true",help=argparse.SUPPRESS);d.add_argument("--output",type=Path,help="Write a new private directory file next to configuration")
     imp=sub.add_parser("import-preview");imp.add_argument("--config",type=Path,required=True);imp.add_argument("--directory",type=Path,required=True);imp.add_argument("--output",type=Path,required=True)
     choose=imp.add_mutually_exclusive_group(required=True);choose.add_argument("--entity",action="append");choose.add_argument("--all",action="store_true")
@@ -1207,6 +1222,8 @@ def main():
         if args.command=="init": init(args.dir,args.mode); return
         logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
         path=args.config.resolve(); config=json.loads(path.read_text(encoding="utf-8"))
+        if args.command=="serve" or (args.command=="check" and args.port is not None):
+            check_listener_host(config,args.port)
         if args.command in {"serve","check","discover","probe"}:
             preflight_community_runtime(config)
         if args.command=="import-preview":

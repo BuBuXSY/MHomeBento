@@ -95,6 +95,9 @@ APPLIANCE_PROPS = frozenset(key for rules in APPLIANCE_RULES.values() for key in
 MAX_RESULT = 512 * 1024
 CHANNEL_NAME = re.compile(r"^on-([1-9][0-9]{0,4})(?:-([1-9][0-9]{0,4}))?$")
 MAX_CHANNELS = 8
+# This explicit owner diagnostic is narrower than ordinary channel reads.
+SWITCH_COMPARE_MAX_CHANNELS = 3
+SWITCH_COMPARE_TIMEOUT = 90
 NIGHT_LIGHT_PROPS = ("battery-level", "illumination")
 METRIC_UNITS = {"temperature":{"celsius","°C"},"relative-humidity":{"percentage","%"},
                 "battery-level":{"percentage","%"},"pm2.5-density":{"ug/m3","µg/m³"},
@@ -224,6 +227,39 @@ def classify_provider_failure(value, name, key):
         return "unclassified"
     match=re.fullmatch(r"(-[0-9]{1,9}), message: [^<>]{1,160}>",suffix)
     return PROVIDER_FAILURE_CODES.get(int(match[1]),"unclassified") if match else "unclassified"
+
+
+def channel_receipt(props,alias,name):
+    """Classify one requested verified alias, leaving actual values private."""
+    value=props.get(alias)
+    if type(value) is bool:status="valid_channel_value"
+    elif alias not in props:status="missing_channel_value"
+    elif value is None:status="null_channel_value"
+    elif isinstance(value,str) and value.startswith("<读取失败: ") and value.endswith(">"):
+        status="provider_channel_read_error"
+    else:status="invalid_channel_value"
+    observation={"status":status}
+    if status=="provider_channel_read_error":
+        observation["provider_reason"]=classify_provider_failure(value,name,alias)
+    return observation
+
+
+def switch_compare_arm(fields):
+    """Aggregate only the received channel diagnostics; no Boolean states."""
+    return {
+        "field_diagnostics":fields,
+        "channel_receipt_counts":dict(sorted(Counter(x["status"] for x in fields.values()).items())),
+        "provider_failure_reasons":dict(sorted(Counter(x["provider_reason"] for x in fields.values()
+                                                       if "provider_reason" in x).items())),
+        "sampled_channels":len(fields),
+    }
+
+
+# Authorization or explicit service refusal is not a basis for a second
+# request shape. A compare command is never a permission workaround.
+SWITCH_COMPARE_STOP_REASONS=frozenset({
+    "reported_authorization_error","reported_permission_denied","reported_service_unavailable"
+})
 
 
 def record_value_diagnostic(props,key,valid,counts,reasons,name):
@@ -613,19 +649,126 @@ class MijiaProvider:
             except Exception as exc:
                 raise BridgeError("Community provider read failed; check local provider",bridge_failure_category(exc)) from None
 
-    def _read_steps(self, d):
-        # Revalidate live enrollment before each read. No fuzzy name lookups.
-        rows = candidate_rows((yield "list_devices", {"home_id":self.home}), self.home)
-        matched = next((x for x in rows if x["community_did"] == d["community_did"]), None)
-        if not matched or any(matched[k] != d[k] for k in ("model","spec_type","category","kind")):
+    def _fresh_identity_steps(self,d):
+        # Revalidate live enrollment before each read. No fuzzy name lookups
+        # and no cached permission/online evidence.
+        rows=candidate_rows((yield "list_devices", {"home_id":self.home}),self.home)
+        matched=next((x for x in rows if x["community_did"]==d["community_did"]),None)
+        if not matched or any(matched[k]!=d[k] for k in ("model","spec_type","category","kind")):
             raise BridgeError("Community provider device no longer matches exact enrollment","provider_read_failed")
+        return matched
+
+    def _fresh_spec_steps(self,d):
+        spec=yield "get_device_spec", {"spec_type":d["spec_type"]}
+        if not isinstance(spec,dict) or spec.get("spec_type")!=d["spec_type"] or not isinstance(spec.get("properties"),list):
+            raise BridgeError("Provider specification identity not verified","provider_response_invalid")
+        return spec["properties"]
+
+    def compare_switch_reads(self,d):
+        """Explicit owner-local diagnostic only; never exposed as an MCP tool.
+
+        Compare a single grouped verified channel request to one request per
+        identical channel, all sequential in one isolated provider session.
+        Only two/three-channel switches are eligible. The comparison is not a
+        retry policy; no automatic calls follow a transport failure.
+        """
+        check_identity(d)
+        if d["category"]!="switch" or d["kind"]!="switch":
+            raise BridgeError("Select an exact enrolled multichannel switch")
+        with self._lock:
+            self._private()
+            try:
+                return asyncio.run(self._session_steps(self._switch_compare_steps(d),SWITCH_COMPARE_TIMEOUT))
+            except BridgeError:raise
+            except Exception as exc:
+                raise BridgeError("Switch diagnostic stopped; no repeat or partial transport result",
+                                  bridge_failure_category(exc)) from None
+
+    def _switch_compare_steps(self,d):
+        report={
+            "status":"not_comparable","comparison_complete":False,
+            "mode":"one_device_property_request_shape","selected_devices":1,
+            "channel_count":None,"provider_property_requests":{"grouped":0,"individual":0},
+            "arms":{},"physical_verification":False,"root_cause_verified":False,
+            "control_commands_sent":0,
+            "note":"Sequential provider receipt comparison only; different times and request shapes do not identify a root cause. No state values returned."
+        }
+
+        def stop(reason):
+            report["reason"]=reason
+            return report
+
+        def contract():
+            matched=yield from self._fresh_identity_steps(d)
+            if matched["_online"] is not True:
+                return None,None,"directory_reported_offline" if matched["_online"] is False else "directory_online_unknown"
+            entries=yield from self._fresh_spec_steps(d)
+            try:channels=verified_switch_channels(d["spec_type"],entries)
+            except (OSError,ValueError,TypeError,KeyError,AttributeError,OverflowError):
+                return None,None,"public_spec_unavailable"
+            if not channels:
+                return None,None,"no_verified_channel_contract"
+            if not 2<=len(channels)<=SWITCH_COMPARE_MAX_CHANNELS:
+                return None,None,"channel_count_outside_diagnostic_limit"
+            return matched,channels,None
+
+        matched,channels,reason=yield from contract()
+        if reason:return stop(reason)
+        report["channel_count"]=len(channels)
+        aliases=sorted(channels)
+
+        # Arm 1: one list of exactly the verified aliases.
+        report["provider_property_requests"]["grouped"]+=1
+        props=yield "get_device_properties",{"did":d["community_did"],"prop_names":aliases}
+        if not isinstance(props,dict):
+            raise BridgeError("Unexpected comparison property response","provider_response_invalid")
+        grouped={f"switch_channel:{sid}:{pid}":channel_receipt(props,alias,matched["name"])
+                 for alias,(sid,pid) in channels.items()}
+        report["arms"]["grouped"]=switch_compare_arm(grouped)
+        if any(x.get("provider_reason") in SWITCH_COMPARE_STOP_REASONS for x in grouped.values()):
+            return stop("provider_reported_permission_or_service_failure")
+
+        # Arm 2: repeat identity/online/spec checks immediately before
+        # each individual request. At most 4 property calls + 4 directory
+        # calls + 4 spec calls in this isolated session, never new aliases.
+        individual={}
+        for alias in aliases:
+            next_matched,next_channels,reason=yield from contract()
+            if reason or next_channels!=channels:
+                if individual:report["arms"]["individual"]=switch_compare_arm(individual)
+                return stop(reason or "verified_channel_contract_changed")
+            report["provider_property_requests"]["individual"]+=1
+            props=yield "get_device_properties",{"did":d["community_did"],"prop_names":[alias]}
+            if not isinstance(props,dict):
+                raise BridgeError("Unexpected comparison property response","provider_response_invalid")
+            sid,pid=channels[alias]
+            outcome=channel_receipt(props,alias,next_matched["name"])
+            individual[f"switch_channel:{sid}:{pid}"]=outcome
+            if outcome.get("provider_reason") in SWITCH_COMPARE_STOP_REASONS:
+                report["arms"]["individual"]=switch_compare_arm(individual)
+                return stop("provider_reported_permission_or_service_failure")
+        report["arms"]["individual"]=switch_compare_arm(individual)
+
+        # Compare receipt quality, not the private returned Boolean values.
+        comparison={"valid_in_both":0,"grouped_only_valid":0,"individual_only_valid":0,
+                    "neither_valid":0,"same_status_and_reason":0}
+        for field,x in grouped.items():
+            y=individual[field]
+            gx=x["status"]=="valid_channel_value"
+            iy=y["status"]=="valid_channel_value"
+            key=("valid_in_both" if gx and iy else "grouped_only_valid" if gx else
+                 "individual_only_valid" if iy else "neither_valid")
+            comparison[key]+=1
+            comparison["same_status_and_reason"]+=int(x==y)
+        report.update(status="complete",reason="comparison_complete",comparison_complete=True,comparison=comparison)
+        return report
+
+    def _read_steps(self, d):
+        matched=yield from self._fresh_identity_steps(d)
         if matched["_online"] is not True:
             reason="directory_reported_offline" if matched["_online"] is False else "directory_online_unknown"
             return {"state":"unavailable","attributes":{},"read_diagnostics":{"reason":reason,"counts":{}}}
-        spec = (yield "get_device_spec", {"spec_type":d["spec_type"]})
-        if not isinstance(spec, dict) or spec.get("spec_type") != d["spec_type"] or not isinstance(spec.get("properties"), list):
-            raise BridgeError("Provider specification identity not verified","provider_response_invalid")
-        entries = spec["properties"]
+        entries=yield from self._fresh_spec_steps(d)
         if d["category"] in APPLIANCE_RULES:
             try:
                 contract,counts,fields=appliance_contract(d["spec_type"],entries,d["category"])
@@ -712,19 +855,12 @@ class MijiaProvider:
             for alias,(sid,pid) in channel_map.items():
                 # Per exact channel outcome; missing/null/invalid are not
                 # provider error envelopes and cannot be called timeouts.
-                v=props.get(alias)
-                if type(v) is bool:status="valid_channel_value"
-                elif alias not in props:status="missing_channel_value"
-                elif v is None:status="null_channel_value"
-                elif isinstance(v,str) and v.startswith("<读取失败: ") and v.endswith(">"):
-                    status="provider_channel_read_error"
-                else:status="invalid_channel_value"
+                receipt=channel_receipt(props,alias,matched["name"])
+                status=receipt["status"]
                 failures[status]+=1
-                field=f"switch_channel:{sid}:{pid}"
-                fields[field]={"status":status}
-                if status=="provider_channel_read_error":
-                    reason=classify_provider_failure(v,matched["name"],alias)
-                    reasons[reason]+=1;fields[field]["provider_reason"]=reason
+                fields[f"switch_channel:{sid}:{pid}"]=receipt
+                if "provider_reason" in receipt:reasons[receipt["provider_reason"]]+=1
+                v=props.get(alias)
                 channels[f"{sid}:{pid}"]=v if type(v) is bool else None
             complete=all(type(x) is bool for x in channels.values())
             return {"state":"measurement" if complete else "unknown",

@@ -1,4 +1,4 @@
-# ✅ 低风险设备控制现场验收 / Owner power acceptance
+# ✅ 低风险设备控制现场验收 / Owner control acceptance
 
 MHomeBento's one-device acceptance pilot does **not** turn an API acknowledgment
 into a claim of physical control. It reuses the existing terminal's single
@@ -6,12 +6,12 @@ approved operation, and keeps gateway evidence separate from explicitly entered
 owner observations. No new remotely callable MCP control tool, permission,
 credentials, account authorization, scene execution or cloud write is added.
 
-本工具用于米家 App 对账及逐设备现场验收：仅普通灯和普通风扇的布尔电源操作。
+本工具用于米家 App 对账及逐设备现场验收：仅普通灯和普通风扇的布尔电源操作，以及已授权且当前开启设备的亮度、风速百分比和有可靠 Kelvin 读回的灯具色温设置。
 没有新增权限、云写接口、自动切换、自动回滚、设备配网、固件更新或门锁/摄像头控制。
 不要在有危险负载、旋转部件接触风险、自动化冲突、其他人在操作或无法现场确认安全
 时使用。选择一个账户和设备已明确授权的普通设备，由所有者本人操作；社区云读模式
 不支持本验收写入。必须先按既有 HA 或精确本地 MIoT 流程合法登记该设备、明确启用
-该设备的 power 权限并准备控制凭证。既有 read.token 不能执行此验收；绝不因此升级其
+该设备的具体操作权限并准备控制凭证。既有 read.token 不能执行此验收；绝不因此升级其
 权限。使用独立私有控制凭证，确保凭证不是聊天消息或共享日志的一部分。
 
 ## 1. 本机只读预检 / Local preview (default)
@@ -56,9 +56,58 @@ App 中的电源状态（`on`、`off` 或 `unknown`）；两者必须与新读�
 不要自动重发、不要自动反向开关。恢复此前状态如确实需要，应由所有者另外确认并
 从原有手动工具发出单独动作；本工具不自动恢复。
 
-## 3. 回执及模拟 / Receipts and simulation
+## 3. 已开启设备的单次数值设置 / One setting on an already-on device
 
-stdout 输出固定字段的 JSON：设备类别、后端、请求电源状态、前后网关状态、用户自述
+保留原来的 `--target on/off` 电源用法（`--operation power` 可省略）。
+数值设置必须指定 `--operation` 和整数目标：灯具亮度 `brightness`
+（百分比）、普通风扇 `percentage`（百分比）或灯具
+`color_temperature`（Kelvin）。单位从既有实时可验证能力中核对，
+不会把米家档位、转速、色温滑块、摄氏温度或百分比互相推算。
+每个操作都要求自己的既有权限，不会代为授予或扩大控制范围。
+
+```sh
+# 只读预检，不发送操作；需已经开启且存在明确亮度回读的普通灯
+python3 control_acceptance.py --url http://127.0.0.1:9271/mcp \
+  --control-token-file ./config/control.token --device living_room_light --operation brightness --target 60
+# 类似，以真实已登记设备和已授权的单位为准
+python3 control_acceptance.py --url http://127.0.0.1:9271/mcp \
+  --control-token-file ./config/control.token --device ordinary_fan --operation percentage --target 50
+python3 control_acceptance.py --url http://127.0.0.1:9271/mcp \
+  --control-token-file ./config/control.token --device living_room_light --operation color_temperature --target 4500
+```
+
+如预检成功，所有者在设备旁再次运行明确的同一条命令加 `--apply`；
+不要让 Muse 或其他 AI 代为确认。一旦设备关闭、权限失效、实际数值或步长
+不可核实、超出实时范围、目标值已相同、身份/启用状态/设置值/范围变化，则
+本次不执行设置。HA 的色温需同时在明确的 `color_temp` 模式且有 Kelvin
+属性，避免把 RGB 颜色模式的旧色温当成当前设置；HA 风扇需报告明确、整数兼容的
+`percentage_step` 或 `speed_count`（百分比步长必须整除 100，两项都存在时需相符），
+与当前能力范围求交，只允许该整数档位网格上的当前值和目标值。缺失元数据、三档等
+无法准确整除 100 的步长、互相冲突的元数据均拒绝，不将档位四舍五入；MIoT 要有经过验证且一致的
+准确属性范围。亮度沿用网关已知的 0–255 整数比例转换到最接近的整数百分比，
+风扇及色温使用严格整数百分比和 Kelvin 读回。对账采取严格的归一化值等于目标，
+即使网关自身回执允许少量误差，现场试验仍可能判未验证。
+
+确认前要求用户分别确认现场设备电源为 `on` 及米家 App 当前展示的整数设置值；
+若 App 只显示档位、不提供该单位/数值，输入 `unknown`，不要猜测。输入
+`YES` 后立即再次检查当前设备仍开启、精确权限、值和范围仍一致，再调用原有
+单次操作工具。不同客户端同时操作仍可能造成读取与执行之间的竞争条件；
+不是原子锁，必须确保无人或自动化改变该设备，尤其 HA 设置服务可能唤醒刚被
+关闭的灯。无需为此停用原有自动化或改动账号权限；不满足现场安全条件就不执行。
+
+操作后只有原控制回执和新查询的数值都准确匹配且设备仍报告开启，才要求用户
+再次录入现场观察的电源状态及 App 整数设置值。**亮度、风速、色温的真实物理量
+不能凭肉眼或听觉核准**；`owner_app_match_physical_value_unverified` 表示
+所有者报告 App 设置值及前后电源观察与网关证据相符，不表示测出了实际流明、
+转速或色温。数值回执 `physical_numeric_verification`、
+`physical_verification`、`owner_observation_matches` 都固定为 false，
+独立的 `owner_app_value_matches` 与 `owner_power_observation_matches`
+记录用户自述对账。当数据或能力不可靠时拒绝或报告未核实；没有自动重试、反向操作、
+自动恢复或额外控制，也不开放任何独立云写路径。
+
+## 4. 回执及模拟 / Receipts and simulation
+
+stdout 输出固定字段的 JSON：设备类别、后端、请求电源状态或数值/单位与已核实范围、前后网关状态/设置值、用户自述
 观察、发送状态和状态分类。不包含设备 ID、家庭/房间/名称、原始响应、账号、令牌或
 网络地址。提示走 stderr，实际执行需操作者的终端输入；可审阅后只分享脱敏 JSON，
 不要共享终端完整记录（其中确切设备名/ID 仅供现场核对）。状态分类：
@@ -72,9 +121,10 @@ stdout 输出固定字段的 JSON：设备类别、后端、请求电源状态�
 | `gateway_readback_unverified` | Receipt or fresh gateway state failed to match; no retry |
 | `owner_observation_unverified` | Gateway readback alone; owner comparison unverified |
 | `owner_observed_match` | Owner-reported physical/App observations match the exact request and gateway evidence |
+| `owner_app_match_physical_value_unverified` | Owner-reported App setting and physical on-state match exact numerical evidence; actual physical magnitude remains unknown |
 | `simulation_match` | Explicit demo-only exercise; never physical success |
 
-Exit 0 represents only preview readiness, simulation match or owner-reported match,
+Exit 0 represents only preview readiness, simulation match or owner-reported power/App setting match,
 depending on the explicit mode; exit 1 is other receipts, exit 2 is CLI/configuration
 refusal. `physical_verification` deliberately stays false because no independent
 physical observer is supplied by this program. `owner_observation_matches` separately
@@ -93,5 +143,6 @@ every model nor every capability of Mi Home.
 transport and CLI preview, POSIX PTY demo single-operation flow, pipe refusal, read
 token refusal, wrong device/backend refusal, cancellation, state drift,
 uncertain/mismatched response with no repeat, and synthetic owner reporting.
+Also exercises verified typed percentage/Kelvin values, invalid unit/step/readbacks, already-off refusal, setting changes during confirmation, real CLI numeric preview and POSIX PTY demo single fan setting, and owner App mismatch cases.
 No real MIoT devices, HA household accounts, cloud credentials or physical appliances
 were accessed.

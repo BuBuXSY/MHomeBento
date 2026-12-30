@@ -363,6 +363,39 @@ class CommunityRuntimeTests(unittest.TestCase):
                                                                dict(row,id="third",community_did="test_did3")]}
         self.config_path=self.root/"config.json"
         self.config_path.write_text(json.dumps(self.config))
+    def test_listener_host_port_mismatch_rejected_before_sdk_or_provider(self):
+        import community_backend as cb
+        for command in ("check","serve"):
+            with self.subTest(command=command), \
+                 patch.object(cb,"check_community_mcp_runtime") as sdk, \
+                 patch.object(cb,"MijiaProvider") as provider, \
+                 patch.object(h,"LoopbackHTTPServer") as listener, \
+                 patch.object(h,"secret_file") as token, \
+                 patch.object(sys,"argv",["mhomebento.py",command,"--config",str(self.config_path),"--port","19285"]):
+                with self.assertRaises(SystemExit) as cm:h.main()
+                self.assertIn("loopback_host_port_mismatch",str(cm.exception))
+                sdk.assert_not_called();provider.assert_not_called();listener.assert_not_called();token.assert_not_called()
+        self.assertEqual(json.loads(self.config_path.read_text()),self.config)
+    def test_listener_host_exact_list_and_no_mutation(self):
+        for hosts in ("127.0.0.1:19285", ["localhost:19285"], ["127.0.0.1:19284"],
+                      ["127.0.0.1:19285", "*"], ["127.0.0.1:19285", 1], None):
+            with self.subTest(hosts=hosts), self.assertRaisesRegex(h.Rejected,"loopback_host_port_mismatch"):
+                h.check_listener_host({"allowed_hosts":hosts},19285)
+        c={"allowed_hosts":["127.0.0.1:19285","home.example:443"],"allowed_origins":["https://home.example"]}
+        before=json.dumps(c)
+        h.check_listener_host(c,19285)
+        h.check_listener_host({},9271)
+        self.assertEqual(json.dumps(c),before)
+    def test_actual_cli_mismatched_port_and_no_config_rewrite(self):
+        entry=Path(h.__file__).resolve();before=self.config_path.read_bytes()
+        for command in ("check","serve"):
+            result=subprocess.run([sys.executable,"-E","-S",str(entry),command,"--config",str(self.config_path),"--port","19285"],
+                                  capture_output=True,text=True,timeout=10)
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn("loopback_host_port_mismatch",result.stderr)
+            self.assertNotIn("Traceback",result.stderr)
+            self.assertNotIn("gateway_dependency_missing",result.stderr)
+            self.assertEqual(self.config_path.read_bytes(),before)
     def test_cli_startup_rejects_missing_or_incompatible_gateway_sdk_before_provider(self):
         import community_backend as cb
         for category in ("gateway_dependency_missing","gateway_dependency_incompatible"):

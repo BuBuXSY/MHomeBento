@@ -9,6 +9,8 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import time
 import unittest
 from unittest.mock import patch, MagicMock
@@ -114,6 +116,78 @@ class StartupTests(unittest.TestCase):
             self.edit(allowed_hosts=hosts,allowed_origins=origins)
             with self.assertRaises(s.StartupError):
                 self.preview()
+
+    def test_wrong_port_cli_refuses_plan_run_and_verify_without_change(self):
+        # Exact owner-reported failure: config allows 19284, launch 19285.
+        # No gateway construction, listener bind or unauthenticated probe.
+        self.edit(allowed_hosts=["127.0.0.1:19284","localhost:19284"],
+                  allowed_origins=["http://127.0.0.1:19284"])
+        raw=self.config.read_bytes()
+        token=(self.root/"read.token").read_bytes()
+        sha=hashlib.sha256(raw).hexdigest()
+        with patch.object(h,"Gateway",side_effect=AssertionError("no gateway allowed")), \
+             patch.object(s,"LoopbackHTTPServer",side_effect=AssertionError("no listener allowed")), \
+             patch.object(s,"probe_boundaries",side_effect=AssertionError("no probe allowed")):
+            with self.assertRaisesRegex(s.StartupBindingError,"loopback_host_port_mismatch"):
+                s.plan(self.config,19285)
+            with self.assertRaisesRegex(s.StartupBindingError,"loopback_host_port_mismatch"):
+                s.run(self.config,19285,sha)
+            with self.assertRaisesRegex(s.StartupBindingError,"loopback_host_port_mismatch"):
+                s.verify(self.config,19285)
+        for command,extra in (("plan",()),("run",("--config-sha256",sha)),("verify",())):
+            with self.subTest(command=command):
+                result=self.call(command,"--config",self.config,"--port","19285",*extra)
+                self.assertEqual(result.returncode,78,result.stderr)
+                self.assertIn("loopback_host_port_mismatch",result.stderr)
+                self.assertNotIn(str(self.root),result.stderr)
+                self.assertFalse(result.stdout)
+        self.assertEqual(raw,self.config.read_bytes())
+        self.assertEqual(token,(self.root/"read.token").read_bytes())
+        result=self.call("plan","--config",self.config,"--port","19284")
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(json.loads(result.stdout)["loopback"],"127.0.0.1:19284")
+
+    def test_correct_host_wrong_origin_receives_fixed_binding_error(self):
+        self.edit(allowed_hosts=["127.0.0.1:9271"],allowed_origins=["http://localhost:9272"])
+        result=self.call("plan","--config",self.config,"--port","9271")
+        self.assertEqual(result.returncode,78,result.stderr)
+        self.assertIn("loopback_origin_port_mismatch",result.stderr)
+        with self.assertRaisesRegex(s.StartupBindingError,"loopback_origin_port_mismatch"):
+            self.preview()
+
+    def test_verify_detects_wrong_http_boundary_without_leaking_response(self):
+        observed=[]
+        class FakeService(BaseHTTPRequestHandler):
+            mode="always403"
+            def log_message(self,*a):pass
+            def do_POST(self):
+                observed.append((self.path,self.headers.get("Host"),self.headers.get("Origin"),
+                                 self.headers.get("Authorization")))
+                self.send_response(403 if self.mode=="always403" else 401)
+                self.send_header("Content-Length","0")
+                self.send_header("X-Private-Test","do-not-print-provider-detail")
+                self.end_headers()
+        with HTTPServer(("127.0.0.1",0),FakeService) as fake:
+            port=fake.server_port
+            self.edit(allowed_hosts=[f"127.0.0.1:{port}"],allowed_origins=[])
+            worker=threading.Thread(target=fake.serve_forever,daemon=True)
+            worker.start()
+            try:
+                result=self.call("verify","--config",self.config,"--port",str(port))
+                self.assertEqual(result.returncode,1,result.stderr)
+                self.assertIn("no_token; unexpected HTTP 403",result.stderr)
+                self.assertFalse(result.stdout)
+                self.assertNotIn("do-not-print-provider-detail",result.stderr)
+                FakeService.mode="always401"
+                result=self.call("verify","--config",self.config,"--port",str(port))
+                self.assertEqual(result.returncode,1,result.stderr)
+                self.assertIn("foreign_host; unexpected HTTP 401",result.stderr)
+                self.assertEqual(len(observed),3)
+                self.assertEqual(observed[0],("/mcp",f"127.0.0.1:{port}",None,None))
+                self.assertEqual(observed[2],("/mcp",f"mhomebento.invalid:{port}",None,None))
+            finally:
+                fake.shutdown()
+                worker.join(timeout=2)
 
     def test_write_grants_and_port_refused(self):
         self.edit(allow_writes=True)
@@ -321,9 +395,20 @@ class StartupTests(unittest.TestCase):
                         return res.status,json.loads(raw) if raw else None
                     finally:conn.close()
                 self.assertEqual(rpc({},"tools/list")[0],401)
+                verification=self.call("verify","--config",self.config,"--port",str(port))
+                self.assertEqual(verification.returncode,0,verification.stderr)
+                report=json.loads(verification.stdout)
+                self.assertEqual(report["http_status"],{"no_token":401,"foreign_host":403,"foreign_origin":403})
+                self.assertFalse(report["auth_header_sent"])
+                self.assertEqual(report["control_commands_sent"],0)
+                self.assertFalse(report["gateway_identity_verified"])
+                self.assertFalse(report["service_autostart_verified"])
+                self.assertFalse(report["physical_appliance_verification"])
                 token=(self.root/"read.token").read_text(encoding="utf-8").strip()
                 code, body=rpc({"Authorization":"Bearer "+token},"tools/list")
                 self.assertEqual(code,200)
+                self.assertEqual(rpc({"Authorization":"Bearer "+token,"Host":"mhomebento.invalid"},"tools/list")[0],403)
+                self.assertEqual(rpc({"Authorization":"Bearer "+token,"Origin":"http://mhomebento.invalid"},"tools/list")[0],403)
                 self.assertNotIn("set_device",{t["name"] for t in body["result"]["tools"]})
                 self.assertTrue(all(t["annotations"]["readOnlyHint"] for t in body["result"]["tools"]))
                 code,body=rpc({"Authorization":"Bearer "+token},"tools/call",{"name":"get_gateway_info","arguments":{}})

@@ -309,3 +309,86 @@ ambiguity, provider errors, missing/null/invalid values and unknown
 availability. See [field-level matrix diagnostics](CAPABILITY_MATRIX.md).
 No new device queries, retry loops, credential access, control or inferred
 channel labels are introduced.
+
+### 🔬 单设备通道读形态对照 / Owner-only switch read comparison
+
+A provider-reported timeout is **not** a directory offline observation, and
+neither a missing property value nor an unrecognized provider error establishes
+a timeout. Existing whole-home audits never issue extra requests for failed
+channels. Unknown error formats and codes remain `unclassified`: a field can
+be identified as the failed receipt without identifying the underlying cause.
+There is no confirmed fix for provider-side timeout or unavailable responses
+without new owner-observed evidence.
+
+For **one already enrolled two- or three-channel switch**, the owner may
+explicitly run this separate, value-free comparison from the dedicated gateway
+venv. Select the exact local enrolled ID from your existing private device
+directory/configuration, not the provider DID or a device name. Do not run this
+as a scheduled job, inside an audit, or concurrently with other cloud sweeps.
+
+```sh
+"$GATEWAY_PY" community_setup.py switch-read-compare \
+  --config "$DEST/config.json" \
+  --device-id '<exact local enrolled switch ID>' \
+  --confirm-owner-read
+```
+
+```powershell
+& $GatewayPy -X utf8 community_setup.py switch-read-compare `
+  --config "$Dest\config.json" `
+  --device-id "<exact local enrolled switch ID>" `
+  --confirm-owner-read
+```
+
+The command requires one existing owner-private configuration file with
+`community_cloud`, explicit experimental access, and `allow_writes=false`.
+It rejects ambiguous enrolled identities, other backends, non-switch targets,
+and missing consent before the provider starts. It does not read the local MCP
+token or inspect the provider's auth file contents, launch a gateway, configure
+a service, reauthenticate, or change a device. The separately installed pinned
+provider is still responsible for its own account protocol.
+
+The comparison is an explicit bounded diagnostic of **property-list request
+shape**, not a comparison of different household devices or different
+permissions:
+
+1. Establish exact enrollment, directory-reported online status, and a
+   complete, unambiguous public `switch/on` Boolean channel contract.
+2. Request the exact two or three approved aliases together once.
+3. Before requesting each identical alias individually once, recheck the exact
+   enrollment, online status and specification/alias contract. Stop if it
+   changed or cannot be verified.
+
+At most four property calls, four directory calls and four specification
+calls use one isolated sequential provider session (90-second session
+budget; the fixed public model-spec fetch has its existing timeout). The
+gateway makes no repeat request on a whole transport/tool failure. It also
+stops on directory-reported offline, unknown directory availability, an
+unverified or changed mapping, or a reported permission, authorization or
+service-unavailable error. It does not use the individual requests to bypass
+permissions. The separately installed upstream implementation may perform
+internal work or credential refresh; the gateway cannot guarantee what its
+internals do.
+
+Both arms contain counts and fixed public SIID/PIID field labels with receipt
+status and recognized provider reasons, never Boolean states, device/home
+IDs, names, addresses, credentials or raw errors. `comparison` counts how
+many fields were valid in both, only grouped, only individual, or neither,
+and how many had equal status/reason. A difference may be worth investigating,
+but the sequential measurements differ in time as well as request shape.
+Even consistent individual reads cannot establish the cause of grouped
+failures or physical switch functionality. `root_cause_verified` and
+`physical_verification` stay false.
+
+Exit codes: **0** = both arms completed (not necessarily successful reads);
+**1** = not comparable / stopped, with a fixed reason and only any completed
+receipt diagnostics; **2** = refused or whole transaction failed, with a
+sanitized failure category and no partial transport result.
+
+中文：仅由用户明确发起，对已经登记的单台 2–3 路开关做一次属性列表形态对照；
+一组读取一次，再逐通道分别读取一次，每次重核家庭归属、在线目录和公开规格。
+不修改现有巡检、不自动重试，不尝试绕过权限/认证；上游明确权限/授权/服务错误
+或整次调用失败立即停止。输出仅含脱敏回执类别、公开通道编号和统计，不含状态值。
+若逐通道成功率与一组请求不同，只意味着本次对照结果不同，不能据此推断上游
+真实故障原因，更不能标记已修复。无法识别的错误仍为 `unclassified`，必须结合
+新的安全证据或米家 App 实测判断。
