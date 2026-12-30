@@ -1,4 +1,7 @@
 import asyncio
+import builtins
+import importlib.util
+from importlib import metadata
 import json
 import os
 import tempfile
@@ -10,6 +13,7 @@ from unittest.mock import Mock, patch
 
 from community_backend import (
     BridgeError, MijiaProvider, candidate_rows, catalog_coverage, decode_json_result, check_identity,
+    check_community_mcp_runtime,
 )
 
 HOME = "owner-home"
@@ -45,6 +49,68 @@ class CommunityTests(unittest.TestCase):
                 steps.close()
         p._read_transaction=drive
         return p
+
+    def test_read_failure_scope_and_categories(self):
+        from cloud_bridge import bridge_failure_category, BRIDGE_FAILURE_CATEGORIES
+        for error,expected in [
+            (TimeoutError("PRIVATE TOKEN"),"provider_timeout"),
+            (ConnectionError("PRIVATE TOKEN"),"provider_unreachable"),
+            (ValueError("authorization expired PRIVATE TOKEN"),"unclassified"),
+            (BridgeError("fixed local error","provider_read_failed"),"provider_read_failed"),
+            (BridgeError("fixed local error","PRIVATE TOKEN"),"unclassified"),
+            (ExceptionGroup("PRIVATE TOKEN",[ExceptionGroup("nested",[TimeoutError("PRIVATE TOKEN")])]),"provider_timeout"),
+            (ExceptionGroup("PRIVATE TOKEN",[TimeoutError("PRIVATE TOKEN"),ConnectionError("PRIVATE TOKEN")]),"unclassified"),
+        ]:
+            with self.subTest(expected=expected):
+                self.assertEqual(bridge_failure_category(error),expected)
+                self.assertIn(bridge_failure_category(error),BRIDGE_FAILURE_CATEGORIES)
+                p=self.provider([error])
+                with self.assertRaises(BridgeError) as caught:
+                    p.read(candidate_rows([LIGHT],HOME)[0])
+                self.assertEqual(caught.exception.category,expected)
+                self.assertNotIn("PRIVATE TOKEN",str(caught.exception))
+                self.assertEqual(p.call.call_count,1)
+        p=self.provider([])
+        p._private.side_effect=BridgeError("Local auth unavailable","authorization_unverified")
+        with self.assertRaises(BridgeError) as caught:
+            p.read_many([candidate_rows([LIGHT],HOME)[0]])
+        self.assertEqual(caught.exception.category,"authorization_unverified")
+        p.call.assert_not_called()
+
+    def test_runtime_preflight_missing_wrong_version_and_import_failure(self):
+        for reply,expected in [(metadata.PackageNotFoundError("PRIVATE"),"gateway_dependency_missing"),
+                               ("2.4.1","gateway_dependency_incompatible")]:
+            with self.subTest(expected=expected), patch("cloud_bridge.metadata.version",
+                    side_effect=reply if isinstance(reply,Exception) else None,
+                    return_value=reply if isinstance(reply,str) else None), \
+                    patch("subprocess.run") as spawn, patch("community_backend.verify_private") as private:
+                with self.assertRaises(BridgeError) as caught:
+                    check_community_mcp_runtime()
+                self.assertEqual(caught.exception.category,expected)
+                self.assertNotIn("PRIVATE",str(caught.exception))
+                spawn.assert_not_called();private.assert_not_called()
+        original=builtins.__import__
+        def import_missing(name,*args,**kwargs):
+            if name=="mcp":raise ImportError("PRIVATE dependency path")
+            return original(name,*args,**kwargs)
+        with patch("cloud_bridge.metadata.version",return_value="1.29.0"), \
+                patch("builtins.__import__",side_effect=import_missing):
+            with self.assertRaises(BridgeError) as caught:
+                check_community_mcp_runtime()
+        self.assertEqual(caught.exception.category,"gateway_dependency_missing")
+        self.assertNotIn("PRIVATE",str(caught.exception))
+
+    @unittest.skipUnless(importlib.util.find_spec("mcp"),"optional gateway SDK unavailable")
+    def test_runtime_preflight_actual_and_shadowed_tool_contract(self):
+        # Actual installed test venv: purely local model/API construction.
+        with patch("subprocess.run") as spawn,patch("community_backend.verify_private") as private:
+            self.assertIsNone(check_community_mcp_runtime())
+            spawn.assert_not_called();private.assert_not_called()
+        # Local metadata says pinned, but the imported Tool contract differs.
+        with patch("mcp.types.Tool",return_value=SimpleNamespace(input_schema={})):
+            with self.assertRaises(BridgeError) as caught:
+                check_community_mcp_runtime()
+        self.assertEqual(caught.exception.category,"gateway_dependency_incompatible")
 
     def test_catalog_exact_home_and_supported_category(self):
         other = dict(LIGHT, home_id="another")
@@ -209,8 +275,37 @@ class CommunityTests(unittest.TestCase):
         p=self.provider([[LIGHT],SPEC,{"on":"<读取失败: private token>"}])
         r=p.read(candidate_rows([LIGHT],HOME)[0])
         self.assertEqual(r["state"],"unknown")
-        self.assertEqual(r["read_diagnostics"]["counts"]["provider_property_read_error"],1)
+        diag=r["read_diagnostics"]
+        self.assertEqual(diag["counts"]["provider_property_read_error"],1)
+        self.assertEqual(diag["field_diagnostics"],{
+            "property:on":{"status":"provider_property_read_error","provider_reason":"unclassified"},
+            "property:brightness":{"status":"missing_or_ambiguous_property"},
+            "property:color-temperature":{"status":"missing_or_ambiguous_property"}})
         self.assertNotIn("private token",json.dumps(r))
+
+    def test_ordinary_fields_reconcile_exact_property_receipts_and_metadata(self):
+        from collections import Counter
+        row=dict(LIGHT,spec_type="urn:miot-spec-v2:device:air-conditioner:0000A001:public:1")
+        props=[
+            {"name":"on","type":"bool","rw":"r","method":{"siid":2,"piid":1}},
+            {"name":"temperature","type":"float","rw":"r","method":{"siid":3,"piid":1},"range":[-40,85,0.1],"unit":"celsius"},
+            {"name":"target-temperature","type":"float","rw":"r","method":{"siid":4,"piid":1},"range":[16,32,1],"unit":"celsius"},
+        ]
+        p=self.provider([[row],{"spec_type":row["spec_type"],"properties":props},{
+            "on":True,"temperature":"<读取失败: code: -10006, message: PRIVATE TOKEN>",
+            "target-temperature":None,"raw-secret":"PRIVATE TOKEN"}])
+        r=p.read(candidate_rows([row],HOME)[0])
+        diag=r["read_diagnostics"]
+        self.assertEqual(r["state"],"on")
+        self.assertEqual(diag["field_diagnostics"],{
+            "property:on":{"status":"valid_property_value"},
+            "property:temperature":{"status":"provider_property_read_error","provider_reason":"reported_timeout"},
+            "property:target-temperature":{"status":"null_property_value"},
+            "property:relative-humidity":{"status":"missing_or_ambiguous_property"}})
+        self.assertEqual(Counter(x["status"] for x in diag["field_diagnostics"].values()),diag["counts"])
+        self.assertEqual(diag["provider_failure_reasons"],{"reported_timeout":1})
+        self.assertNotIn("PRIVATE TOKEN",json.dumps(r))
+        self.assertNotIn("raw-secret",json.dumps(r))
 
     def test_provider_failure_categories_exact_shape_and_no_private_names(self):
         from community_backend import classify_provider_failure
@@ -424,9 +519,13 @@ class CommunityTests(unittest.TestCase):
         result=SimpleNamespace(isError=False,structuredContent={"result":'{"on": true}'},content=[])
         self.assertEqual(decode_json_result(result),{"on":True})
         result.structuredContent={"result":"not-json"}
-        with self.assertRaises(BridgeError):decode_json_result(result)
+        with self.assertRaises(BridgeError) as caught:decode_json_result(result)
+        self.assertEqual(caught.exception.category,"provider_response_invalid")
         result.isError=True
-        with self.assertRaises(BridgeError):decode_json_result(result)
+        result.structuredContent={"result":"authorization expired PRIVATE TOKEN"}
+        with self.assertRaises(BridgeError) as caught:decode_json_result(result)
+        self.assertEqual(caught.exception.category,"provider_read_failed")
+        self.assertNotIn("PRIVATE TOKEN",str(caught.exception))
 
     def test_ambiguous_power_stays_unknown(self):
         duplicate=dict(SPEC["properties"][0],name="on_2_1")
@@ -498,7 +597,7 @@ for line in sys.stdin:
  if method=="initialize":
   result={"protocolVersion":msg["params"]["protocolVersion"],"capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"5.0.0"}}
  elif method=="tools/list":
-  result={"tools":[{"name":name,"inputSchema":{"type":"object","properties":props}} for name,props in tools.items()]}
+  result={"tools":[{"name":name,"inputSchema":{"type":"object","properties":{} if Path("contract-mismatch").exists() and name=="list_devices" else props}} for name,props in tools.items()]}
  elif method=="tools/call":
   name=msg["params"]["name"]; args=msg["params"]["arguments"];record(name)
   if name=="list_devices" and args=={"home_id":device["home_id"]}:
@@ -508,7 +607,7 @@ for line in sys.stdin:
    data={"on":args["did"]==device["did"]}
    if Path("revoke-second").exists(): Path("removed-second").touch()
   else: raise RuntimeError("Unknown fixture tool or target")
-  result={"content":[{"type":"text","text":json.dumps(data)}],"isError":False}
+  result={"content":[{"type":"text","text":"PRIVATE TOKEN" if Path("provider-error").exists() else json.dumps(data)}],"isError":Path("provider-error").exists()}
  else: result={}
  print(json.dumps({"jsonrpc":"2.0","id":msg["id"],"result":result}),flush=True)
 """.replace("device=DEVICE","device="+repr(LIGHT)).replace("spec=SPEC","spec="+repr(SPEC)),encoding="utf-8")
@@ -540,8 +639,9 @@ for line in sys.stdin:
             # Revocation during a later logical read must re-check directory
             # and stop without even requesting the spec or any properties.
             (state/"removed").touch()
-            with self.assertRaises(BridgeError):
+            with self.assertRaises(BridgeError) as caught:
                 provider.read(d)
+            self.assertEqual(caught.exception.category,"provider_read_failed")
             self.assertEqual((state/"events.txt").read_text().splitlines(),
                              ["start","list_devices","get_device_spec","get_device_properties","start","list_devices"])
             (state/"removed").unlink()
@@ -558,6 +658,20 @@ for line in sys.stdin:
             self.assertEqual((state/"events.txt").read_text().splitlines(),
                  ["start","list_devices","get_device_spec","get_device_properties","list_devices"])
             with self.assertRaises(BridgeError):provider.read_many([d,d])
+            (state/"events.txt").unlink()
+            (state/"contract-mismatch").touch()
+            with self.assertRaises(BridgeError) as caught:
+                provider.read(d)
+            self.assertEqual(caught.exception.category,"provider_contract_mismatch")
+            self.assertEqual((state/"events.txt").read_text().splitlines(),["start"])
+            (state/"contract-mismatch").unlink()
+            (state/"events.txt").unlink()
+            (state/"provider-error").touch()
+            with self.assertRaises(BridgeError) as caught:
+                provider.read_many([d,second])
+            self.assertEqual(caught.exception.category,"provider_read_failed")
+            self.assertNotIn("PRIVATE TOKEN",str(caught.exception))
+            self.assertEqual((state/"events.txt").read_text().splitlines(),["start","list_devices"])
             self.assertEqual((state/"auth.json").read_text(),"synthetic fixture; never read by fixture\n")
 
 @unittest.skipUnless(os.environ.get("MHOME_SMOKE_PROVIDER"), "optional installed provider not specified")

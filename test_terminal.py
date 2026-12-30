@@ -139,6 +139,69 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(r["batch_chunks"][1]["timing_source"],"missing")
         self.assertEqual(r["counts"]["unknown"],5)
 
+    def test_batch_all_unavailable_and_singleton_failure_categories(self):
+        link=MagicMock();link.info={"mode":"read_only","scope":"experimental_mi_home","backend":"community_cloud",
+                                  "client_id":"owner","devices":5}
+        rows=[{"id":f"d{i}","kind":"switch"} for i in range(5)]
+        categories=["gateway_dependency_missing","gateway_dependency_missing",
+                    "provider_contract_mismatch","provider_contract_mismatch","SECRET_ERROR"]
+        states=[{"device":row,"state":"unavailable","attributes":{},
+                 "read_diagnostics":{"reason":"unavailable_or_query_failed","failure_category":category,
+                                     "counts":{},"error":"PRIVATE_RAW_MESSAGE"}} for row,category in zip(rows,categories)]
+        replies=[{"devices":rows}]+[{"total":5,"devices":states[i:i+2]} for i in range(0,5,2)]
+        with unittest.mock.patch.object(t,"read_command",side_effect=replies) as call:
+            report=t.audit(link,limit=5,batch=True,values=True)
+        self.assertEqual(call.call_count,4)
+        self.assertEqual(report["counts"]["unavailable"],5)
+        self.assertEqual(report["read_reason_totals"],{"unavailable_or_query_failed":5})
+        self.assertEqual(report["read_failure_category_counts"],{"gateway_dependency_missing":2,
+                            "provider_contract_mismatch":2,"unclassified":1})
+        self.assertEqual(report["devices"][-1]["read_failure_category"],"unclassified")
+        self.assertEqual(report["provider_failure_reason_totals"],{})
+        self.assertEqual(report["read_diagnostic_totals"],{})
+        self.assertNotIn("SECRET_ERROR",json.dumps(report))
+        self.assertNotIn("PRIVATE_RAW_MESSAGE",json.dumps(report))
+        # Ordinary singleton path retains the same fixed category.
+        single={"device":rows[-1],"read_status":"unavailable","physical_verification":False,
+                "read_diagnostics":{"reason":"unavailable_or_query_failed","failure_category":"authorization_unverified"}}
+        with unittest.mock.patch.object(t,"read_command",side_effect=[{"devices":rows},single]):
+            ordinary=t.audit(link,offset=4,limit=1)
+        self.assertEqual(ordinary["read_reason_totals"],{"unavailable_or_query_failed":1})
+        self.assertEqual(ordinary["read_failure_category_counts"],{"authorization_unverified":1})
+
+    def test_audit_failed_links_and_invalid_reply_do_not_claim_provider_or_auth(self):
+        link=MagicMock();link.info={"mode":"read_only","scope":"experimental_mi_home","backend":"community_cloud",
+                                  "client_id":"owner","devices":3}
+        rows=[{"id":f"d{i}","kind":"switch"} for i in range(3)]
+        with unittest.mock.patch.object(t,"read_command",side_effect=[{"devices":rows},LinkError("RAW SECRET"),{"total":3,"devices":[]}]):
+            report=t.audit(link,limit=3,batch=True)
+        self.assertEqual(report["counts"]["query_failed"],3)
+        self.assertEqual(report["read_reason_totals"],{"gateway_query_failed":3})
+        self.assertEqual(report["read_failure_category_counts"],{"gateway_read_failed":2,"gateway_reply_invalid":1})
+        self.assertNotIn("RAW SECRET",json.dumps(report))
+        link.info["backend"]="demo";link.info["scope"]="simulation"
+        invalid={"device":rows[0],"read_status":"reported","physical_verification":False,
+                 "read_diagnostics":{"reason":"reported","failure_category":"provider_timeout"}}
+        with unittest.mock.patch.object(t,"read_command",side_effect=[{"devices":rows},invalid]):
+            demo=t.audit(link,limit=1)
+        self.assertNotIn("read_failure_category_counts",demo)
+        self.assertNotIn("read_failure_category",demo["devices"][0])
+
+    def test_generic_receipt_field_labels_are_finite(self):
+        row={"id":"x","kind":"sensor"}
+        counts={"provider_property_read_error":1,"valid_property_value":1}
+        reasons={"reported_timeout":1}
+        fields={"property:temperature":{"status":"valid_property_value"},
+                "property:relative-humidity":{"status":"provider_property_read_error","provider_reason":"reported_timeout"}}
+        reply={"device":row,"read_status":"reported","physical_verification":False,
+               "read_diagnostics":{"reason":"reported","counts":counts,"provider_failure_reasons":reasons,"field_diagnostics":fields}}
+        result=t.audit_record(row,reply,community=True)
+        self.assertEqual(result["field_diagnostics"],fields)
+        for bad in ("property:SECRET", "property:on", "switch_channel:2:1"):
+            replaced={**fields,bad:fields["property:relative-humidity"]};del replaced["property:relative-humidity"]
+            reply["read_diagnostics"]["field_diagnostics"]=replaced
+            self.assertNotIn("field_diagnostics",t.audit_record(row,reply,community=True))
+
     def test_audit_without_optional_community_module(self):
         import builtins
         original=builtins.__import__
@@ -212,6 +275,69 @@ class TerminalTests(unittest.TestCase):
             self.assertNotIn("Private switch",r.stdout+r.stderr)
             self.assertNotIn("test_did",r.stdout+r.stderr)
             self.assertNotIn("Private room",r.stdout+r.stderr)
+            provider.set.assert_not_called()
+
+    def test_cli_generic_power_and_numeric_property_receipts(self):
+        import community_backend as c
+        import capability_matrix as matrix
+        provider_type=c.MijiaProvider
+        raw_light={"home_id":"synthetic-home","did":"synthetic-lamp","model":"yeelink.light.lamp4",
+                   "spec_type":"urn:miot-spec-v2:device:light:0000A001:yeelink-lamp4:1",
+                   "name":"Private lamp","room":"Private room","isOnline":True}
+        raw_sensor=dict(raw_light,did="synthetic-sensor",model="lumi.sensor.ht",
+                        spec_type="urn:miot-spec-v2:device:temperature-humidity-sensor:0000A00A:lumi-ht:1",
+                        name="Private sensor")
+        raw=[raw_light,raw_sensor]
+        rows=[{k:v for k,v in row.items() if k!="_online"} for row in c.candidate_rows(raw,"synthetic-home")]
+        self.assertEqual(len(rows),2)
+        def prop(name,pid,ptype,unit=None,bounds=None):
+            return {"name":name,"type":ptype,"rw":"r","method":{"siid":2,"piid":pid},
+                    **({"unit":unit,"range":bounds} if unit is not None else {})}
+        specs={
+            raw_light["did"]:{"spec_type":raw_light["spec_type"],"properties":[
+                prop("on",1,"bool"),prop("brightness",2,"int","percentage",[1,100,1]),
+                prop("color-temperature",3,"int","kelvin",[2000,7000,1])]},
+            raw_sensor["did"]:{"spec_type":raw_sensor["spec_type"],"properties":[
+                prop("temperature",1,"float","celsius",[-20,60,1])]},
+        }
+        receipts={raw_light["did"]:{"on":True,"brightness":65,"color-temperature":"<读取失败: PRIVATE ERROR>"},
+                  raw_sensor["did"]:{"temperature":24}}
+        # Drive the genuine provider generator using only synthetic directory/
+        # specification/read data; no upstream session, login or network call.
+        actual=object.__new__(provider_type);actual.home="synthetic-home"
+        states=[]
+        for row in rows:
+            did=row["community_did"];steps=actual._read_steps(row)
+            self.assertEqual(next(steps),("list_devices",{"home_id":"synthetic-home"}))
+            self.assertEqual(steps.send(raw),("get_device_spec",{"spec_type":row["spec_type"]}))
+            name,args=steps.send(specs[did]);self.assertEqual(name,"get_device_properties")
+            self.assertEqual(args["did"],did)
+            self.assertEqual(set(args["prop_names"]),set(receipts[did]))
+            with self.assertRaises(StopIteration) as done:steps.send(receipts[did])
+            states.append(done.exception.value)
+        config={"backend":"community_cloud","experimental_mi_home":True,"allow_writes":False,"allowed_hosts":[self.host],
+                "read_token_file":"read.token","devices":rows,"clients":[]}
+        with unittest.mock.patch.object(c,"MijiaProvider") as cls:
+            provider=cls.return_value
+            provider.read_many.return_value={"batch_states":states}
+            self.s.gateway=h.Gateway(config,self.root)
+            r=self.cli("--json","audit","--batch","--values","--progress","--limit","2")
+            self.assertEqual(r.returncode,0,r.stderr)
+            report=json.loads(r.stdout)
+            out=matrix.aggregate([report],config)
+            self.assertEqual(out["read_reason_counts"],{"reported":2})
+            self.assertEqual(out["receipt_reconciliation"]["property_receipts_total"],4)
+            self.assertEqual(out["receipt_reconciliation"]["provider_reasons_by_scope"],{"channel":{},"property":{"unclassified":1},"unattributed":{}})
+            self.assertEqual(out["read_failure_category_counts"],{})
+            lamp=next(g for g in out["groups"] if g["kind"]=="light")
+            self.assertEqual(lamp["properties"]["power_state"]["reported_typed_observation"],1)
+            self.assertEqual(lamp["properties"]["brightness_percent"]["reported_typed_observation"],1)
+            self.assertEqual(lamp["properties"]["property:color-temperature"]["field_provider_failure_reasons"],{"unclassified":1})
+            sensor=next(g for g in out["groups"] if g["kind"]=="sensor")
+            self.assertEqual(sensor["properties"]["temperature"]["reported_typed_observation"],1)
+            self.assertEqual(sensor["properties"]["property:temperature"]["field_diagnostic_sampled"],1)
+            self.assertNotIn("PRIVATE ERROR",r.stdout+r.stderr)
+            self.assertNotIn("Private lamp",json.dumps(out))
             provider.set.assert_not_called()
 
     def test_audit_standalone_not_a_verified_home(self):

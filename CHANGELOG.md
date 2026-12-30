@@ -1,6 +1,7 @@
 # 📝 Changelog
 
 ## 0.11.0
+- Fail fast on missing or incompatible community gateway MCP SDK before service startup; document separate provider/gateway environments. Preserve sanitized transaction failure categories for both batch and singleton reads, distinguish from directory-reported offline and property receipts, attribute ordinary property failures to exact allowlisted property labels, and improve owner-operated restart verification. No new permissions or automatic login, retries or device control.
 - Add aggregate-only receipt reconciliation: metadata exclusions, exact channel/property/legacy reason breakdown, and missing secondary reason counts. Document complete single-household sweeps and separate provider receipts from unattempted metadata checks. No live calls or changes to authorization.
 - Field-level read diagnostics for validated appliance properties and exact multichannel switch tuples, separate missing/null/invalid/error receipts, provider reason attribution, and directory-reported offline vs unknown availability. Public undeclared readable fields remain unqueried; older audit evidence stays unattributed rather than guessed. No extra upstream calls, retries, or control.
 - Add sensor-only gateway indicator code/illumination candidates with exact public tuple/type/range checks; classify only bounded recognized provider failure envelopes/codes, keep unknown failures unclassified and never infer physical state. No new calls, retries, network credentials or gateway control.

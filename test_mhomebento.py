@@ -347,4 +347,85 @@ class HTTPTests(unittest.TestCase):
                     self.assertEqual(json.loads(out.content[0].text)["status"],"state_matches")
         asyncio.run(call());self.assertEqual(FakeHA.calls,[{"entity_id":"light.lamp"}])
 
+
+class CommunityRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root=Path(self.temp.name)/"config"
+        h.init(self.root,"standalone")
+        row={"id":"first","name":"Test switch","room":"Test room","kind":"switch",
+             "category":"switch","model":"yoohoo.switch.bln32","community_did":"test_did",
+             "allowed_ops":[],"spec_type":"urn:miot-spec-v2:device:switch:0000A003:yoohoo-bln32:1:0000C809"}
+        self.config={"backend":"community_cloud","experimental_mi_home":True,
+                     "allow_writes":False,"allowed_hosts":["127.0.0.1:9271"],
+                     "read_token_file":"read.token","devices":[row,dict(row,id="second",community_did="test_did2"),
+                                                               dict(row,id="third",community_did="test_did3")]}
+        self.config_path=self.root/"config.json"
+        self.config_path.write_text(json.dumps(self.config))
+    def test_cli_startup_rejects_missing_or_incompatible_gateway_sdk_before_provider(self):
+        import community_backend as cb
+        for category in ("gateway_dependency_missing","gateway_dependency_incompatible"):
+            for command in ("check","serve","probe","discover"):
+                with self.subTest(category=category,command=command), \
+                     patch.object(cb,"check_community_mcp_runtime",side_effect=cb.BridgeError("secret path",category=category)), \
+                     patch.object(cb,"MijiaProvider") as provider, \
+                     patch.object(h,"LoopbackHTTPServer") as listener, \
+                     patch.object(sys,"argv",["mhomebento.py",command,"--config",str(self.config_path)]):
+                    with self.assertRaises(SystemExit) as cm:h.main()
+                    self.assertIn(category,str(cm.exception))
+                    self.assertIn("requirements-community.txt",str(cm.exception))
+                    self.assertNotIn("secret path",str(cm.exception))
+                    provider.assert_not_called();listener.assert_not_called()
+    def test_real_cli_no_site_sdk_refuses_check_and_serve(self):
+        entry=Path(h.__file__).resolve()
+        for command in ("check","serve"):
+            with self.subTest(command=command):
+                result=subprocess.run([sys.executable,"-E","-S",str(entry),command,"--config",str(self.config_path)],
+                                      stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=10)
+                self.assertNotEqual(result.returncode,0)
+                self.assertIn("gateway_dependency_missing",result.stderr)
+                self.assertIn("requirements-community.txt",result.stderr)
+                self.assertNotIn("Traceback",result.stderr)
+    def test_successful_preflight_only_community(self):
+        import community_backend as cb
+        with patch.object(cb,"check_community_mcp_runtime") as check:
+            h.preflight_community_runtime({"backend":"demo"})
+            check.assert_not_called()
+            h.preflight_community_runtime(self.config)
+            check.assert_called_once_with()
+    def test_snapshot_and_single_compat_failure_reason_consistent(self):
+        import community_backend as cb
+        with patch.object(cb,"MijiaProvider") as cls:
+            provider=cls.return_value
+            provider.read_many.side_effect=cb.BridgeError("SECRET-RAW",category="provider_timeout")
+            provider.read.side_effect=cb.BridgeError("SECRET-RAW",category="provider_unreachable")
+            gate=h.Gateway(self.config,self.root)
+            first=gate.tool("get_home_snapshot",{"limit":2},"read")
+            last=gate.tool("get_home_snapshot",{"offset":2,"limit":1},"read")
+            compat=gate.tool("get_device_compatibility",{"device_id":"third"},"read")
+            for page,category in ((first,"provider_timeout"),(last,"provider_unreachable")):
+                for row in page["devices"]:
+                    self.assertEqual(row["state"],"unavailable")
+                    self.assertEqual(row["read_diagnostics"],{"reason":"unavailable_or_query_failed","counts":{},"failure_category":category})
+            self.assertEqual(compat["read_status"],"unavailable")
+            self.assertEqual(compat["read_diagnostics"],last["devices"][0]["read_diagnostics"])
+            self.assertNotIn("SECRET-RAW",json.dumps([first,last,compat]))
+            self.assertEqual(provider.read_many.call_count,1)
+            self.assertEqual(provider.read.call_count,2)
+            provider.set.assert_not_called()
+            with self.assertRaises(h.Rejected) as state_error:
+                gate.tool("get_device_state",{"device_id":"third"},"read")
+            self.assertNotIn("SECRET-RAW",str(state_error.exception))
+    def test_directory_offline_is_not_transaction_failure(self):
+        import community_backend as cb
+        with patch.object(cb,"MijiaProvider") as cls:
+            provider=cls.return_value
+            provider.read.return_value={"state":"unavailable","attributes":{},
+                "read_diagnostics":{"reason":"directory_reported_offline","counts":{}}}
+            gate=h.Gateway(self.config,self.root)
+            page=gate.tool("get_home_snapshot",{"offset":2,"limit":1},"read")
+            self.assertEqual(page["devices"][0]["read_diagnostics"],
+                             {"reason":"directory_reported_offline","counts":{}})
+
 if __name__=="__main__":unittest.main()

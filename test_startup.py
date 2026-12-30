@@ -50,6 +50,7 @@ class StartupTests(unittest.TestCase):
         with patch.object(h,"Gateway",side_effect=AssertionError("no backend calls")):
             report=self.preview(instance="home-a")
             self.assertFalse(report["template_written"])
+            self.assertEqual(report["runtime_preflight"], "not_required")
             self.assertTrue(report["manual_activation_required"])
             self.assertFalse(report["service_started"])
             self.assertFalse(report["service_installed"])
@@ -70,6 +71,29 @@ class StartupTests(unittest.TestCase):
                 self.preview(instance="home-a",output=destination)
             self.assertEqual(destination.read_bytes(),before)
         self.assertEqual(self.config.read_bytes(),old)
+
+    def test_two_instance_templates_keep_ports_configs_separate(self):
+        other=self.root.parent/"other household"
+        h.init(other)
+        cfg=other/"config.json"
+        configuration=json.loads(cfg.read_text(encoding="utf-8"))
+        configuration.update(allowed_hosts=["127.0.0.1:9272"],allowed_origins=[])
+        cfg.write_text(json.dumps(configuration),encoding="utf-8")
+        first=self.preview(instance="home-a")
+        second=s.plan(cfg,9272,instance="home-b")
+        self.assertNotEqual(first["filename"],second["filename"])
+        self.assertEqual(first["loopback"],"127.0.0.1:9271")
+        self.assertEqual(second["loopback"],"127.0.0.1:9272")
+        a=s.launch_args(self.config,9271,hashlib.sha256(self.config.read_bytes()).hexdigest())
+        b=s.launch_args(cfg,9272,hashlib.sha256(cfg.read_bytes()).hexdigest())
+        self.assertEqual(a[0],b[0])
+        self.assertEqual(a[a.index("--config")+1],str(self.config))
+        self.assertEqual(b[b.index("--config")+1],str(cfg))
+        self.assertEqual(a[a.index("--port")+1],"9271")
+        self.assertEqual(b[b.index("--port")+1],"9272")
+        self.assertNotEqual(a[-1],b[-1])
+        with self.assertRaises(s.StartupError):
+            s.plan(cfg,9271,instance="home-a")
 
     def test_cli_plan_review_and_invalid(self):
         result=self.call("plan","--config",self.config,"--port","9271")
@@ -124,7 +148,7 @@ class StartupTests(unittest.TestCase):
             with self.assertRaisesRegex(s.StartupError,"changed"):
                 s.run(self.config,9271,digest)
 
-    def test_community_metadata_does_not_read_auth_or_invoke_provider(self):
+    def community_fixture(self):
         state=self.root/"provider";private_directory(state)
         # A real owner-installed provider is required at activation. Preview
         # checks only metadata; deliberately invalid token contents are safe.
@@ -135,13 +159,75 @@ class StartupTests(unittest.TestCase):
         self.edit(backend="community_cloud",experimental_mi_home=True,
                   community_executable=str(provider), community_state_dir=str(state),
                   community_home_id="test-home",devices=[])
-        with patch.object(h,"Gateway",side_effect=AssertionError("no provider calls")):
+        return state
+
+    def test_community_metadata_does_not_read_auth_or_invoke_provider(self):
+        state=self.community_fixture()
+        with patch.object(h,"Gateway",side_effect=AssertionError("no provider calls")), \
+             patch("community_backend.check_community_mcp_runtime",create=True) as check:
             # Config hash stays unchanged if upstream refreshes auth.
             _,_,first=s.check_config(self.config,9271)
             (state/"auth.json").write_text("refreshed (synthetic)",encoding="utf-8")
             _,_,second=s.check_config(self.config,9271)
             self.assertEqual(first,second)
-            self.assertTrue(self.preview()["read_only"])
+            report=self.preview()
+            self.assertTrue(report["read_only"])
+            self.assertEqual(report["runtime_preflight"],"community_mcp_compatible")
+            check.assert_called_once_with()
+
+    def test_community_runtime_failure_refuses_plan_and_run(self):
+        from cloud_bridge import BridgeError
+        state=self.community_fixture()
+        # No service plan file should be created and no backend construction
+        # or listener bind should occur when the gateway interpreter is bad.
+        file_suffix={"linux":".service","macos":".plist","windows":".xml"}[self.native]
+        destination=self.root/("local.mhomebento.home-9271"+file_suffix)
+        digest=hashlib.sha256(self.config.read_bytes()).hexdigest()
+        for category in ("gateway_dependency_missing","gateway_dependency_incompatible"):
+            with self.subTest(category=category), \
+                 patch("community_backend.check_community_mcp_runtime",create=True,
+                       side_effect=BridgeError("synthetic secret not for logs",category=category)) as check, \
+                 patch.object(h,"Gateway",side_effect=AssertionError("no backend allowed")), \
+                 patch.object(s,"LoopbackHTTPServer",side_effect=AssertionError("no listener allowed")):
+                with self.assertRaises(s.StartupRuntimeError) as plan_error:
+                    self.preview(output=destination)
+                self.assertEqual(plan_error.exception.category,category)
+                self.assertFalse(destination.exists())
+                with self.assertRaises(s.StartupRuntimeError) as run_error:
+                    s.run(self.config,9271,digest)
+                self.assertEqual(run_error.exception.category,category)
+                self.assertEqual(check.call_count,2)
+                self.assertEqual((state/"auth.json").read_text(),"not real credentials\n")
+
+    def test_missing_sdk_cli_reports_fixed_category_before_bind(self):
+        self.community_fixture()
+        # -S excludes normal site-packages even when the test runner has MCP.
+        # This exercises the actual CLI path rather than a patched preflight.
+        env={k:v for k,v in os.environ.items() if k != "PYTHONPATH"}
+        # Runtime guard has to behave identically after owner login/restart.
+        digest=hashlib.sha256(self.config.read_bytes()).hexdigest()
+        for command, extra in (("plan",[]),("run",["--config-sha256",digest])):
+            with self.subTest(command=command):
+                cmd=[sys.executable,"-S",ENTRY,command,"--config",str(self.config),"--port","9271",*extra]
+                result=subprocess.run(cmd,env=env,capture_output=True,text=True,encoding="utf-8",timeout=60)
+                self.assertEqual(result.returncode,78,result.stderr)
+                self.assertIn("gateway_dependency_missing",result.stderr)
+                self.assertNotIn(str(self.root),result.stderr)
+                self.assertNotIn("not real credentials",result.stderr)
+                self.assertEqual(result.stdout,"")
+
+    @unittest.skipIf(os.name=="nt","POSIX venv executable symlink")
+    def test_plan_preserves_gateway_venv_launcher(self):
+        # Verify an interpreter symlink in a private venv is never replaced
+        # by the base Python path on a saved restart plan.
+        venv_bin=self.root/"venv bin"
+        venv_bin.mkdir(mode=0o700)
+        launcher=venv_bin/"python3"
+        launcher.symlink_to(Path(sys.executable).resolve(strict=True))
+        with patch.object(s.sys,"executable",str(launcher)):
+            argv=s.launch_args(self.config,9271,"0"*64)
+        self.assertEqual(argv[0],str(launcher))
+        self.assertNotEqual(argv[0],str(launcher.resolve()))
 
     def test_cross_platform_renderers(self):
         # Parse actual serializations, not shell text or service installation.
@@ -158,6 +244,7 @@ class StartupTests(unittest.TestCase):
         self.assertIn('ExecStart="/opt/venv/python" "-B"',unit)
         self.assertIn('"/tmp/private test/config.json"',unit)
         self.assertIn("NoNewPrivileges=yes",unit)
+        self.assertIn("RestartPreventExitStatus=78",unit)
         self.assertNotIn("User=root",unit)
         self.assertNotIn("sudo",unit)
         root=ET.fromstring(s.windows_task_xml(name,argv,FIXTURE_SID))
@@ -204,44 +291,52 @@ class StartupTests(unittest.TestCase):
         listener.bind(("127.0.0.1",0));port=listener.getsockname()[1];listener.close()
         self.edit(allowed_hosts=[f"127.0.0.1:{port}"],allowed_origins=[])
         digest=hashlib.sha256(self.config.read_bytes()).hexdigest()
-        process=subprocess.Popen([sys.executable, ENTRY,"run","--config",str(self.config),
-                                  "--port",str(port),"--config-sha256",digest],
-                                 stdout=subprocess.PIPE,stderr=subprocess.PIPE)
-        try:
-            deadline=time.monotonic()+45
-            while time.monotonic()<deadline:
-                try:
-                    with socket.create_connection(("127.0.0.1",port),timeout=.2):break
-                except OSError:
-                    if process.poll() is not None:
-                        self.fail(f"Guarded demo listener exited with code {process.returncode}")
-                    time.sleep(.1)
-            else:self.fail("Guarded demo listener did not start within 45 seconds")
-            def rpc(headers,method,params=None):
-                conn=http.client.HTTPConnection("127.0.0.1",port,timeout=3)
-                try:
-                    conn.request("POST","/mcp",json.dumps(
-                        {"jsonrpc":"2.0","id":1,"method":method,"params":params or {}}),
-                        {"Content-Type":"application/json",**headers})
-                    res=conn.getresponse()
-                    raw=res.read()
-                    return res.status,json.loads(raw) if raw else None
-                finally:conn.close()
-            self.assertEqual(rpc({},"tools/list")[0],401)
-            token=(self.root/"read.token").read_text(encoding="utf-8").strip()
-            code, body=rpc({"Authorization":"Bearer "+token},"tools/list")
-            self.assertEqual(code,200)
-            self.assertNotIn("set_device",{t["name"] for t in body["result"]["tools"]})
-            self.assertTrue(all(t["annotations"]["readOnlyHint"] for t in body["result"]["tools"]))
-            code,body=rpc({"Authorization":"Bearer "+token},"tools/call",{"name":"get_gateway_info","arguments":{}})
-            self.assertEqual(code,200)
-            data=json.loads(body["result"]["content"][0]["text"])
-            self.assertEqual(data["mode"],"read_only")
-            control=(self.root/"control.token").read_text(encoding="utf-8").strip()
-            self.assertEqual(rpc({"Authorization":"Bearer "+control},"tools/list")[0],401)
-        finally:
-            process.terminate()
-            try:process.communicate(timeout=5)
-            except subprocess.TimeoutExpired:process.kill();process.communicate()
+        # POSIX can immediately rebind after clean shutdown; on Windows the
+        # exclusive listener may retain TIME_WAIT, so the native runtime test
+        # checks one launch and the separate no-connection test checks restart.
+        original_token=(self.root/"read.token").read_bytes()
+        runs=1 if os.name=="nt" else 2
+        for _ in range(runs):
+            process=subprocess.Popen([sys.executable, ENTRY,"run","--config",str(self.config),
+                                      "--port",str(port),"--config-sha256",digest],
+                                     stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+            try:
+                deadline=time.monotonic()+45
+                while time.monotonic()<deadline:
+                    try:
+                        with socket.create_connection(("127.0.0.1",port),timeout=.2):break
+                    except OSError:
+                        if process.poll() is not None:
+                            self.fail(f"Guarded demo listener exited with code {process.returncode}")
+                        time.sleep(.1)
+                else:self.fail("Guarded demo listener did not start within 45 seconds")
+                def rpc(headers,method,params=None):
+                    conn=http.client.HTTPConnection("127.0.0.1",port,timeout=3)
+                    try:
+                        conn.request("POST","/mcp",json.dumps(
+                            {"jsonrpc":"2.0","id":1,"method":method,"params":params or {}}),
+                            {"Content-Type":"application/json",**headers})
+                        res=conn.getresponse()
+                        raw=res.read()
+                        return res.status,json.loads(raw) if raw else None
+                    finally:conn.close()
+                self.assertEqual(rpc({},"tools/list")[0],401)
+                token=(self.root/"read.token").read_text(encoding="utf-8").strip()
+                code, body=rpc({"Authorization":"Bearer "+token},"tools/list")
+                self.assertEqual(code,200)
+                self.assertNotIn("set_device",{t["name"] for t in body["result"]["tools"]})
+                self.assertTrue(all(t["annotations"]["readOnlyHint"] for t in body["result"]["tools"]))
+                code,body=rpc({"Authorization":"Bearer "+token},"tools/call",{"name":"get_gateway_info","arguments":{}})
+                self.assertEqual(code,200)
+                data=json.loads(body["result"]["content"][0]["text"])
+                self.assertEqual(data["mode"],"read_only")
+                control=(self.root/"control.token").read_text(encoding="utf-8").strip()
+                self.assertEqual(rpc({"Authorization":"Bearer "+control},"tools/list")[0],401)
+            finally:
+                process.terminate()
+                try:process.communicate(timeout=5)
+                except subprocess.TimeoutExpired:process.kill();process.communicate()
+            self.assertEqual((self.root/"read.token").read_bytes(),original_token)
+            self.assertEqual(hashlib.sha256(self.config.read_bytes()).hexdigest(),digest)
 
 if __name__=="__main__":unittest.main()

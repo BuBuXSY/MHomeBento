@@ -35,6 +35,51 @@ guarantee the upstream account protocol, settings or services remain available.
 On Windows use the virtual environment's `Scripts\mijiaAPI.exe` and an
 owner-only local NTFS directory/ACL. Never use a public network share.
 
+### 🧪 Two isolated Python environments / 两套独立环境
+
+The provider and gateway are different processes. **Do not run the gateway using
+the provider's Python.** Its resolved MCP SDK can be incompatible with the
+gateway's pinned SDK even when provider sign-in itself succeeds. System Python
+without the optional SDK is also unsuitable.
+
+From the MHomeBento source directory, create a dedicated gateway environment:
+
+```sh
+python3 -m venv "$HOME/.local/mhomebento-gateway-venv"
+GATEWAY_PY="$HOME/.local/mhomebento-gateway-venv/bin/python"
+"$GATEWAY_PY" -m pip install -r requirements-community.txt
+```
+
+Windows PowerShell (from the source directory):
+
+```powershell
+python -m venv "$HOME\.local\mhomebento-gateway-venv"
+$GatewayPy = "$HOME\.local\mhomebento-gateway-venv\Scripts\python.exe"
+& $GatewayPy -m pip install -r requirements-community.txt
+```
+
+Use the exact gateway Python for setup, `check`, `serve`, `probe`,
+`discover`, and the native startup plan. The provider executable must remain in
+its own separate environment; never downgrade its dependencies to match the
+gateway. The gateway pins MCP 1.29.0. `check` and `serve` reject missing or
+incompatible local SDKs before opening a listener or attempting provider reads;
+a successful check is not proof of cloud authorization.
+
+**If a read-only sweep shows all devices unavailable**, first verify the local
+environment and the categorized diagnostics. A fast whole-chunk failure is not
+evidence the owner must scan a QR code again, nor that every appliance is offline.
+Only `directory_reported_offline` is an explicit upstream-directory offline
+observation. Transaction failures expose a bounded sanitized category without
+paths, raw responses, tokens or guessed expiry; the singleton uses the same
+diagnostic contract as a two-device chunk. Run a single existing authorized
+read as a probe before a bounded sweep. No automatic retries or sign-in.
+
+中文：网关与社区上游各自使用独立 venv；网关固定安装
+`requirements-community.txt`，上游依赖不降级、不混用。缺包或不兼容时
+启动即失败，不会开监听后把所有家电误报为离线。启动成功仍需授权只读探针；
+批量失败的脱敏分类与属性回执分开统计，不能据此判断账号过期。自启模板须使用
+相同虚拟环境，见 [STARTUP](STARTUP.md)。
+
 ### ✨ Guided setup / 扫码后的交互式向导
 
 First sign in yourself using the independently installed provider's QR command
@@ -45,16 +90,16 @@ replaces separate home-list, config-prepare, discovery and import-preview steps.
 EXE="$HOME/.local/mijia-provider/bin/mijiaAPI"
 STATE="$(cd "$HOME/.config/mhomebento-community" && pwd -P)"
 DEST="$(cd "$HOME" && pwd -P)/mhomebento-community-gateway"
-python3 community_setup.py wizard --executable "$EXE" --state-dir "$STATE" --dir "$DEST"
-python3 mhomebento.py check --config "$DEST/config.json"
-python3 mhomebento.py serve --config "$DEST/config.json"
-# In another terminal:
-python3 mhome.py --token-file "$DEST/read.token" --json audit --limit 5
+"$GATEWAY_PY" community_setup.py wizard --executable "$EXE" --state-dir "$STATE" --dir "$DEST"
+"$GATEWAY_PY" mhomebento.py check --config "$DEST/config.json"
+"$GATEWAY_PY" mhomebento.py serve --config "$DEST/config.json"
+# In another terminal, set GATEWAY_PY to the same absolute interpreter again:
+"$GATEWAY_PY" mhome.py --token-file "$DEST/read.token" --json audit --limit 5
 ```
 
 On Windows, use an absolute path to the provider venv's `Scripts\mijiaAPI.exe`,
 its existing owner-only state directory, and a new local absolute configuration
-directory. Run `python -X utf8 community_setup.py wizard ...` from an
+directory. Run `& $GatewayPy -X utf8 community_setup.py wizard ...` from an
 interactive PowerShell terminal. OpenWrt users need Python and the optional
 SDK installed; actual router resource usage and device authorization still
 require onsite verification.
@@ -76,28 +121,27 @@ require onsite verification.
 After upstream QR login, install the optional local MCP client dependency in the Python environment used by MHomeBento. The upstream provider remains in a **separate** virtual environment.
 
 ```sh
-python3 -m pip install -r requirements-community.txt
 EXE="$HOME/.local/mijia-provider/bin/mijiaAPI"
 STATE="$(cd "$HOME/.config/mhomebento-community" && pwd -P)"
 DEST="$(cd "$HOME" && pwd -P)/mhomebento-community-gateway"
 # Owner explicitly authorizes this private home-catalog read:
-python3 community_setup.py homes --executable "$EXE" --state-dir "$STATE" --confirm-owner
+"$GATEWAY_PY" community_setup.py homes --executable "$EXE" --state-dir "$STATE" --confirm-owner
 # Replace the placeholder with the selected exact home ID. Neither command logs in or reads devices:
-python3 community_setup.py prepare --dir "$DEST" --executable "$EXE" --state-dir "$STATE" --home-id OWNER_SELECTED_HOME_ID
-python3 community_setup.py prepare --dir "$DEST" --executable "$EXE" --state-dir "$STATE" --home-id OWNER_SELECTED_HOME_ID --apply
-python3 mhomebento.py check --config "$DEST/config.json"
+"$GATEWAY_PY" community_setup.py prepare --dir "$DEST" --executable "$EXE" --state-dir "$STATE" --home-id OWNER_SELECTED_HOME_ID
+"$GATEWAY_PY" community_setup.py prepare --dir "$DEST" --executable "$EXE" --state-dir "$STATE" --home-id OWNER_SELECTED_HOME_ID --apply
+"$GATEWAY_PY" mhomebento.py check --config "$DEST/config.json"
 # Owner-only read; saves exact supported candidates to a new private file:
-python3 mhomebento.py discover --config "$DEST/config.json" --output "$DEST/directory.json"
+"$GATEWAY_PY" mhomebento.py discover --config "$DEST/config.json" --output "$DEST/directory.json"
 # Review directory locally, select exact community_did values (or explicitly all supported in this selected home):
-python3 mhomebento.py import-preview --config "$DEST/config.json" --directory "$DEST/directory.json" --output "$DEST/enrolled.json" --all
-python3 mhomebento.py check --config "$DEST/enrolled.json"
-python3 mhomebento.py serve --config "$DEST/enrolled.json"
-# In a second terminal:
-python3 mhome.py --token-file "$DEST/read.token" menu
-python3 mhome.py --token-file "$DEST/read.token" overview --limit 5
+"$GATEWAY_PY" mhomebento.py import-preview --config "$DEST/config.json" --directory "$DEST/directory.json" --output "$DEST/enrolled.json" --all
+"$GATEWAY_PY" mhomebento.py check --config "$DEST/enrolled.json"
+"$GATEWAY_PY" mhomebento.py serve --config "$DEST/enrolled.json"
+# In a second terminal, set GATEWAY_PY to the same absolute interpreter again:
+"$GATEWAY_PY" mhome.py --token-file "$DEST/read.token" menu
+"$GATEWAY_PY" mhome.py --token-file "$DEST/read.token" overview --limit 5
 ```
 
-使用者在自己的终端运行上游 QR 登录、列出家庭，选定一个准确家庭 ID；后续仅查询支持类别的设备并生成私有登记预览。原配置与运行服务不会被替换。Windows 使用 `python -X utf8` 与本地私有 NTFS 目录，路径应换成绝对路径；不可从网络共享挂载。此流程原生版不需要 HA 或 Docker，容器镜像仍不捆绑第三方 provider。实际账户与家电尚未实测。当上游登录失效时由使用者自行重新登录，MHomeBento 不代办扫码、不截获会话。
+使用者在自己的终端运行上游 QR 登录、列出家庭，选定一个准确家庭 ID；后续仅查询支持类别的设备并生成私有登记预览。原配置与运行服务不会被替换。Windows 使用 `& $GatewayPy -X utf8` 与本地私有 NTFS 目录，路径应换成绝对路径；不可从网络共享挂载。此流程原生版不需要 HA 或 Docker，容器镜像仍不捆绑第三方 provider。经设备所有者真实环境只读扫描验收，但未完成米家 App 对账、全部设备功能及物理控制验证。当上游登录失效时由使用者自行重新登录，MHomeBento 不代办扫码、不截获会话。
 
 The upstream catalog may contain shared devices and MHomeBento must not infer ownership. Review the chosen home's directory privately; do not expose raw device IDs or account records to public logs.
 
@@ -152,8 +196,8 @@ An independently licensed GPL-compatible [one-shot research worker](experiments/
 On the owner's own authenticated terminal, after selecting the exact home:
 
 ```sh
-python3 community_setup.py coverage --executable "$EXE" --state-dir "$STATE" --home-id OWNER_SELECTED_HOME_ID --confirm-owner
-python3 mhome.py --token-file "$DEST/read.token" --json audit --offset 0 --limit 5
+"$GATEWAY_PY" community_setup.py coverage --executable "$EXE" --state-dir "$STATE" --home-id OWNER_SELECTED_HOME_ID --confirm-owner
+"$GATEWAY_PY" mhome.py --token-file "$DEST/read.token" --json audit --offset 0 --limit 5
 ```
 
 The first report accounts for every returned provider row, including unsupported
@@ -203,9 +247,9 @@ The independent provider now admits additional read-only switch/outlet, night-li
 
 ```sh
 # 原逐台审计仍可用；仅本地私有检查实际回执值，不要上传原始 JSON。
-python3 mhome.py --url http://127.0.0.1:9270/mcp --token-file "$DEST/read.token" --json audit --limit 5 --values
+"$GATEWAY_PY" mhome.py --url http://127.0.0.1:9270/mcp --token-file "$DEST/read.token" --json audit --limit 5 --values
 # 可选双设备有界批量；同一只读口令/家庭、同一次 HTTP 内串行，两台使用36秒会话预算（为公开规格读取预留客户端超时余量）
-python3 mhome.py --url http://127.0.0.1:9270/mcp --token-file "$DEST/read.token" --json audit --limit 5 --batch --values
+"$GATEWAY_PY" mhome.py --url http://127.0.0.1:9270/mcp --token-file "$DEST/read.token" --json audit --limit 5 --batch --values
 ```
 
 `--batch` 仅支持 owner read token，分页仍最多5台、分组2+2+1；每组仅复用一次隔离上游会话，但每台仍重新取家庭目录、核对登记身份、读取匹配规格和属性。没有跨请求缓存、跨用户/家庭共享或自动重试；一组失败则整组不可用/失败，不提交不完整的成功结果；scoped token 继续逐台读取。普通逐台审计保留。统计 `provider_batch_timing_aggregate` 是每组总阶段耗时/次数而非每台耗时；末单台仍有原 `provider_timing_aggregate`。比较相同设备、同主机、同 provider，在相同状态下三轮交替测量 `elapsed_ms`、失败数、逐台回执。新增 `--values` 的类型白名单回执供所有者本地对照 App；仅汇报是否一致及覆盖数量，不上报具体设备状态/标识。所有云控制保持禁用。真实网络提速尚待测量。
@@ -233,7 +277,7 @@ Independent read-only candidates now include clothes airers, pet drinking founta
 - Multiple same-name properties, inaccessible data, metadata mismatch and provider failure remain unknown. A valid measurement does not verify every requested property, action or physical state.
 
 ```sh
-python3 mhome.py --token-file /private/read.token --json audit --batch --limit 5 --progress
+"$GATEWAY_PY" mhome.py --token-file /private/read.token --json audit --batch --limit 5 --progress
 ```
 
 `--progress` emits anonymous completed/total and status counts on stderr after each existing bounded chunk; stdout is still the same structured report with additive `read_diagnostic_totals` aggregated for the current page. No additional provider calls, parallel session sharing, state caching, retries, or public endpoint. Unsupported categories must be owner-reviewed and newly enrolled using a new private preview/config; existing installations are not changed. Repeated cloud polling remains disabled until a safe supported event interface is verified; [local status watch](STATUS_WATCH.md) remains opt-in for existing supported routes.

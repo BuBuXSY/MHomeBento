@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Owner-operated native read-only startup plans; never install or start a service.
 
-Generation validates metadata only, does not read any token or contact devices,
+Generation validates local metadata and optional SDK compatibility; it does
+not read any token or contact devices,
 and writes only an explicitly requested new private file. A manually activated
 plan launches this module's guarded run command, not a shell.
 """
@@ -34,6 +35,29 @@ SUPPORTED_BACKENDS = {"standalone", "demo", "community_cloud", "ha"}
 
 class StartupError(Exception):
     pass
+
+class StartupRuntimeError(StartupError):
+    """Only fixed, non-secret local runtime categories may reach stderr."""
+
+    def __init__(self, category):
+        self.category = category if category in {
+            "gateway_dependency_missing", "gateway_dependency_incompatible"
+        } else "gateway_dependency_incompatible"
+        super().__init__(self.category)
+
+
+def check_runtime(c):
+    # Validate the currently running gateway interpreter itself, not the
+    # separate provider executable; no subprocess, account login, or read.
+    if c["backend"] != "community_cloud":
+        return "not_required"
+    from community_backend import check_community_mcp_runtime
+    from cloud_bridge import BridgeError
+    try:
+        check_community_mcp_runtime()
+    except BridgeError as exc:
+        raise StartupRuntimeError(exc.category) from None
+    return "community_mcp_compatible"
 
 def safe_path_text(p):
     s = str(p)
@@ -192,7 +216,7 @@ def systemd_user_unit(label, argv):
     return ("[Unit]\nDescription=MHomeBento read-only " + label +
             "\nStartLimitIntervalSec=60\nStartLimitBurst=3\n"
             "[Service]\nType=simple\nExecStart=" + exec_start +
-            "\nRestart=on-failure\nRestartSec=15\n"
+            "\nRestart=on-failure\nRestartSec=15\nRestartPreventExitStatus=78\n"
             "NoNewPrivileges=yes\nUMask=0077\n"
             "[Install]\nWantedBy=default.target\n")
 
@@ -256,6 +280,7 @@ def plan(config, port, instance=None, platform="auto", output=None):
         raise StartupError("Generate startup plans as the ordinary owner user, not root")
     label = label_for(instance, port_number(port))
     p, c, digest = check_config(config, port)
+    runtime_preflight = check_runtime(c)
     argv = launch_args(p, port, digest)
     if native == "macos":
         filename, rendered = label + ".plist", launchd_plist(label, argv)
@@ -279,6 +304,7 @@ def plan(config, port, instance=None, platform="auto", output=None):
             "service_installed": False, "service_started": False,
             "manual_activation_required": True, "template_written": output is not None,
             "configuration_hash_locked": True,
+            "runtime_preflight": runtime_preflight,
             "note": "User session/login startup only. Recheck and regenerate a new template after configuration changes."}
 
 class LoopbackHTTPServer(GatewayLoopbackHTTPServer):
@@ -293,6 +319,7 @@ def run(config, port, expected):
     p, c, digest = check_config(config, port)
     if not isinstance(expected, str) or not HASH.fullmatch(expected) or digest != expected:
         raise StartupError("Reviewed configuration changed; regenerate the startup plan")
+    check_runtime(c)
     # Pass this exact checked snapshot to Gateway rather than reopening config.
     # No service-manager commands, no cloud login, no physical device actions.
     from mhomebento import Gateway, Handler, Rejected
@@ -333,6 +360,13 @@ def main():
             logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
             run(args.config, args.port, args.config_sha256)
         return 0
+    except StartupRuntimeError as exc:
+        # Fixed codes only; never leak provider stderr, auth details, paths,
+        # or third-party exception messages in service logs.
+        print(f"Startup refused: {exc.category}; use the dedicated gateway Python with requirements-community.txt (see STARTUP.md).", file=sys.stderr)
+        # Configuration/environment errors cannot heal on timed retries.
+        # systemd's generated unit suppresses retries for this specific code.
+        return 78
     except (StartupError, MaintenanceError, PrivateFileError, OSError,
             ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
         # Do not print private configuration or paths on failure.

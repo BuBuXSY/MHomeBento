@@ -17,9 +17,15 @@ import time
 from pathlib import Path
 
 from private_files import verify_private
-from cloud_bridge import DID, MODEL, CATEGORIES as LEGACY_CATEGORIES, BridgeError
+from cloud_bridge import (DID, MODEL, CATEGORIES as LEGACY_CATEGORIES, BridgeError,
+                          check_gateway_mcp_runtime, bridge_failure_category)
 
 PROVIDER_VERSION = "5.0.0"
+
+def check_community_mcp_runtime():
+    """Local-only preflight for the community gateway; not a provider probe."""
+    check_gateway_mcp_runtime()
+
 SPEC = re.compile(r"^urn:miot-spec-v2:device:([a-z0-9-]+):[A-Za-z0-9_.:-]{1,200}$")
 HOME = re.compile(r"^[A-Za-z0-9_.:-]{1,120}$")
 # New categories are independent-community read-only candidates, not legacy
@@ -326,24 +332,24 @@ def safe_label(value, fallback):
 def decode_json_result(result):
     """FastMCP versions can wrap a string result in structuredContent.result."""
     if result.isError:
-        raise BridgeError("Community provider call failed; check local authorization")
+        raise BridgeError("Community provider call failed; check local provider","provider_read_failed")
     payload = result.structuredContent
     if isinstance(payload, dict) and set(payload) == {"result"}:
         payload = payload["result"]
     if not isinstance(payload, (str, list, dict)):
         texts = [c.text for c in result.content if getattr(c, "type", None) == "text"]
         if len(texts) != 1:
-            raise BridgeError("Unexpected provider response")
+            raise BridgeError("Unexpected provider response","provider_response_invalid")
         payload = texts[0]
     if isinstance(payload, str):
         if len(payload.encode()) > MAX_RESULT:
-            raise BridgeError("Provider response exceeds safety bound")
+            raise BridgeError("Provider response exceeds safety bound","provider_response_invalid")
         try:
             payload = json.loads(payload)
         except ValueError:
-            raise BridgeError("Provider response was not valid JSON") from None
+            raise BridgeError("Provider response was not valid JSON","provider_response_invalid") from None
     if not isinstance(payload, (dict, list)) or len(json.dumps(payload, ensure_ascii=False).encode()) > MAX_RESULT:
-        raise BridgeError("Unexpected or oversized provider response")
+        raise BridgeError("Unexpected or oversized provider response","provider_response_invalid")
     return payload
 
 
@@ -354,7 +360,7 @@ def catalog_coverage(raw, home):
     Coverage is a directory count, never a claim of physical functionality.
     """
     if not isinstance(raw, list):
-        raise BridgeError("Provider directory response not a list")
+        raise BridgeError("Provider directory response not a list","provider_response_invalid")
     rows, seen = [], set()
     counts = {"supported_candidates": 0, "unsupported_category": 0,
               "invalid_identity": 0, "outside_selected_home": 0,
@@ -372,7 +378,7 @@ def catalog_coverage(raw, home):
         did, model, spec = x.get("did"), x.get("model"), x.get("spec_type")
         if isinstance(did, str) and DID.fullmatch(did):
             if did in seen:
-                raise BridgeError("Duplicate provider device identity; directory ambiguous")
+                raise BridgeError("Duplicate provider device identity; directory ambiguous","provider_response_invalid")
             seen.add(did)
         m = SPEC.fullmatch(spec) if isinstance(spec, str) else None
         if not isinstance(did, str) or not DID.fullmatch(did) or not isinstance(model, str) or not MODEL.fullmatch(model) or not m:
@@ -458,7 +464,7 @@ class MijiaProvider:
             verify_private(self.state, directory=True)
             verify_private(self.auth)
         except Exception:
-            raise BridgeError("Create owner-only provider directory/auth.json using local upstream sign-in") from None
+            raise BridgeError("Create owner-only provider directory/auth.json using local upstream sign-in","authorization_unverified") from None
 
     def _validate_call(self, name, args):
         if name not in TOOLS or not isinstance(args, dict) or set(args) != TOOLS[name]:
@@ -480,8 +486,8 @@ class MijiaProvider:
                 return asyncio.run(self._call(name, args))
             except BridgeError:
                 raise
-            except Exception:
-                raise BridgeError("Community provider unavailable; check private local authorization") from None
+            except Exception as exc:
+                raise BridgeError("Community provider read failed; check local provider",bridge_failure_category(exc)) from None
 
     async def _session_steps(self, steps, timeout):
         """One bounded, isolated subprocess per logical read transaction.
@@ -491,6 +497,7 @@ class MijiaProvider:
         device membership, online state, values, authorization or credentials.
         A bounded page may sequentially read two devices in this same isolated session; each read still calls the directory.
         """
+        check_community_mcp_runtime()
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
         import anyio
@@ -524,8 +531,10 @@ class MijiaProvider:
                             self._validate_call(name, args)
                             self._private()
                             matches = [t for t in listed.tools if t.name == name]
-                            if len(matches) != 1 or not set(args) <= set(matches[0].inputSchema.get("properties", {})):
-                                raise BridgeError("Expected provider tool contract changed")
+                            schema=getattr(matches[0],"inputSchema",None) if len(matches)==1 else None
+                            properties=schema.get("properties",{}) if isinstance(schema,dict) else None
+                            if not isinstance(properties,dict) or not set(args)<=set(properties):
+                                raise BridgeError("Expected provider tool contract changed","provider_contract_mismatch")
                             tick=time.monotonic()
                             result = decode_json_result(await session.call_tool(name, args))
                             timings[buckets[name]]+=elapsed(tick)
@@ -561,13 +570,13 @@ class MijiaProvider:
             self._private()
             try:return asyncio.run(self._session_steps(steps(),36))
             except BridgeError:raise
-            except Exception:raise BridgeError("Community page unavailable; no partial response or retry") from None
+            except Exception as exc:raise BridgeError("Community page unavailable; no partial response or retry",bridge_failure_category(exc)) from None
 
     def owner_homes(self):
         """Local setup only; never publish through an MCP/API endpoint."""
         homes = self.call("list_homes", {})
         if not isinstance(homes, list):
-            raise BridgeError("Provider household directory unavailable")
+            raise BridgeError("Provider household directory unavailable","provider_response_invalid")
         out, seen = [], set()
         for x in homes:
             if not isinstance(x, dict):
@@ -576,7 +585,7 @@ class MijiaProvider:
             if not isinstance(ident, str) or not HOME.fullmatch(ident):
                 continue
             if ident in seen:
-                raise BridgeError("Duplicate household identity")
+                raise BridgeError("Duplicate household identity","provider_response_invalid")
             seen.add(ident)
             out.append({"id":ident,"name":safe_label(x.get("name"),"未命名")})
         return out
@@ -601,21 +610,21 @@ class MijiaProvider:
                 return self._read_transaction(d)
             except BridgeError:
                 raise
-            except Exception:
-                raise BridgeError("Community provider unavailable; check local authorization") from None
+            except Exception as exc:
+                raise BridgeError("Community provider read failed; check local provider",bridge_failure_category(exc)) from None
 
     def _read_steps(self, d):
         # Revalidate live enrollment before each read. No fuzzy name lookups.
         rows = candidate_rows((yield "list_devices", {"home_id":self.home}), self.home)
         matched = next((x for x in rows if x["community_did"] == d["community_did"]), None)
         if not matched or any(matched[k] != d[k] for k in ("model","spec_type","category","kind")):
-            raise BridgeError("Community provider device no longer matches exact enrollment")
+            raise BridgeError("Community provider device no longer matches exact enrollment","provider_read_failed")
         if matched["_online"] is not True:
             reason="directory_reported_offline" if matched["_online"] is False else "directory_online_unknown"
             return {"state":"unavailable","attributes":{},"read_diagnostics":{"reason":reason,"counts":{}}}
         spec = (yield "get_device_spec", {"spec_type":d["spec_type"]})
         if not isinstance(spec, dict) or spec.get("spec_type") != d["spec_type"] or not isinstance(spec.get("properties"), list):
-            raise BridgeError("Provider specification identity not verified")
+            raise BridgeError("Provider specification identity not verified","provider_response_invalid")
         entries = spec["properties"]
         if d["category"] in APPLIANCE_RULES:
             try:
@@ -629,7 +638,7 @@ class MijiaProvider:
             reasons=Counter()
             if contract:
                 props=yield "get_device_properties",{"did":d["community_did"],"prop_names":list(contract)}
-                if not isinstance(props,dict):raise BridgeError("Unexpected appliance properties")
+                if not isinstance(props,dict):raise BridgeError("Unexpected appliance properties","provider_response_invalid")
                 attrs=appliance_values(props,contract,counts,reasons,matched["name"],fields)
             return {"state":"measurement" if attrs else "unknown","attributes":attrs,
                     "source":"community_provider_read_only","read_diagnostics":{
@@ -639,6 +648,10 @@ class MijiaProvider:
         enum_values = {}
         failures = Counter()
         reasons = Counter()
+        generic_fields={}
+        def reject_property(key,status):
+            failures[status]+=1
+            generic_fields["property:"+key]={"status":status}
         public_fetch_failed = False
         channel_map={}
         if d["category"]=="switch":
@@ -653,7 +666,7 @@ class MijiaProvider:
             related = [p for p in entries if isinstance(p,dict) and isinstance(p.get("name"),str)
                        and (p["name"] == key or p["name"].startswith(key+"_") or p["name"].startswith(key+"-"))]
             if len(related) != 1 or related[0]["name"] != key:
-                failures["missing_or_ambiguous_property"] += 1
+                reject_property(key,"missing_or_ambiguous_property")
                 continue
             prop = related[0]
             if prop.get("rw") not in ("r","rw") or not isinstance(prop.get("method"),dict):
@@ -669,7 +682,7 @@ class MijiaProvider:
                     codes=None;public_fetch_failed=True
                 if codes:
                     verified[key]=prop;enum_values[key]=codes
-                else:failures["unverified_enum_metadata"]+=1
+                else:reject_property(key,"unverified_enum_metadata")
             # v5.0.0 omits units in flattened specs. Never infer them from
             # the name: match explicit metadata or the exact public tuple.
             elif key in METRICS and prop.get("type") in ("int","uint","float"):
@@ -689,12 +702,12 @@ class MijiaProvider:
                     and all(type(b) in (int,float) and math.isfinite(b) for b in bounds) and bounds[0] <= bounds[1] and bounds[2] > 0):
                     verified[key] = prop
                 else:
-                    failures["unverified_numeric_metadata"] += 1
+                    reject_property(key,"unverified_numeric_metadata")
         if channel_map:
             # No device-wide power inference. Only read actual aliases validated
             # against the entire public channel map; never request other props.
             props=yield "get_device_properties", {"did":d["community_did"],"prop_names":sorted(channel_map)}
-            if not isinstance(props,dict):raise BridgeError("Unexpected channel properties")
+            if not isinstance(props,dict):raise BridgeError("Unexpected channel properties","provider_response_invalid")
             channels={};fields={}
             for alias,(sid,pid) in channel_map.items():
                 # Per exact channel outcome; missing/null/invalid are not
@@ -720,10 +733,11 @@ class MijiaProvider:
                                         "provider_failure_reasons":dict(reasons),"field_diagnostics":fields}}
         if not verified:
             return {"state":"unknown","attributes":{},"source":"community_provider_read_only",
-                    "read_diagnostics":{"reason":"no_verified_property","counts":dict(failures)}}
+                    "read_diagnostics":{"reason":"no_verified_property","counts":dict(failures),
+                                        **({"field_diagnostics":generic_fields} if generic_fields else {})}}
         props = (yield "get_device_properties", {"did":d["community_did"], "prop_names":list(verified)})
         if not isinstance(props, dict):
-            raise BridgeError("Unexpected provider properties")
+            raise BridgeError("Unexpected provider properties","provider_response_invalid")
         power = props.get("on") if "on" in verified else None
         state = ("on" if power else "off") if type(power) is bool else "unknown"
         attributes = {}
@@ -740,14 +754,16 @@ class MijiaProvider:
                         attributes[METRICS[key]] = v
                 except OverflowError:
                     pass
-            record_value_diagnostic(props,key,(key=="on" and type(power) is bool) or len(attributes)>before,failures,reasons,matched["name"])
+            generic_fields["property:"+key]=record_value_diagnostic(
+                props,key,(key=="on" and type(power) is bool) or len(attributes)>before,failures,reasons,matched["name"])
         # A verified numeric observation is a reported measurement, not a
         # power state. Never convert it to on/off.
         if state == "unknown" and attributes:
             state = "measurement"
         return {"state":state, "attributes":attributes, "source":"community_provider_read_only",
                 "read_diagnostics":{"reason":"reported" if state != "unknown" else "no_valid_value",
-                                    "counts":dict(failures),"provider_failure_reasons":dict(reasons)}}
+                                    "counts":dict(failures),"provider_failure_reasons":dict(reasons),
+                                    "field_diagnostics":generic_fields}}
 
 
     def set(self, d, op, value):
