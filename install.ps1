@@ -23,11 +23,20 @@ if (-not (Test-Path -LiteralPath $parent -PathType Container)) { throw 'Create t
 $py=(Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 & $py -X utf8 -c 'import sys,http.server,ssl,urllib.request,secrets,pathlib; assert sys.version_info >= (3,10)'
 if ($LASTEXITCODE -ne 0) { throw 'Python 3.10+ and required modules needed' }
-$files=@('mhomebento.py','mhome.py','mcp_client.py','private_files.py','miot_spec.py','cloud_bridge.py','lite_backend.py','maintenance.py','status_watch.py','container_backend.py','container_runtime.py','miot_enrollment.py','miot_lan_extended.py','community_backend.py','community_setup.py','native_grant.py','startup.py','capability_matrix.py','control_acceptance.py','event_history.py','scene_preview.py','SCENE_PREVIEW.md','CAPABILITY_MATRIX.md','CONTROL_ACCEPTANCE.md','EVENT_HISTORY.md','OFFICIAL_CAPABILITIES.md','STARTUP.md','COMMUNITY_CLOUD.md','LITE_BACKEND.md','MAINTENANCE.md','STATUS_WATCH.md','CONTAINER.md','MIOT_NATIVE.md','README.md','README.en.md','LICENSE','CHANGELOG.md','SECURITY.md','requirements-miot.txt','requirements-cloud.txt','requirements-community.txt','doctor.ps1')
-foreach ($name in $files) { if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot $name) -PathType Leaf)) { throw "Missing packaged file: $name" } }
+$files=@('mhomebento.py','mhome.py','mcp_client.py','private_files.py','miot_spec.py','cloud_bridge.py','lite_backend.py','maintenance.py','status_watch.py','container_backend.py','container_runtime.py','miot_enrollment.py','miot_lan_extended.py','community_backend.py','community_setup.py','native_grant.py','startup.py','capability_matrix.py','control_acceptance.py','event_history.py','scene_preview.py','daily_profile.py','DAILY_PROFILE.md','SCENE_PREVIEW.md','CAPABILITY_MATRIX.md','CONTROL_ACCEPTANCE.md','EVENT_HISTORY.md','OFFICIAL_CAPABILITIES.md','STARTUP.md','COMMUNITY_CLOUD.md','LITE_BACKEND.md','MAINTENANCE.md','STATUS_WATCH.md','CONTAINER.md','MIOT_NATIVE.md','README.md','README.en.md','LICENSE','CHANGELOG.md','SECURITY.md','requirements-miot.txt','requirements-cloud.txt','requirements-community.txt','doctor.ps1','doctor.sh','install.sh','install.ps1')
+$assets=@('examples/ha.json','examples/mhomebento.procd','examples/mijia-cloud.json','examples/mijia-readonly.toml','examples/miot-lan.json','examples/muse-code.json','examples/scenes.json','web/app.js','web/brand.svg','web/index.html','web/style.css')
+# Copy the explicitly approved files, not recursive source directories.
+foreach ($name in @('examples','web')) {
+  $item=Get-Item -LiteralPath (Join-Path $PSScriptRoot $name) -ErrorAction Stop
+  if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Invalid packaged directory: $name" }
+}
+foreach ($name in ($files + $assets)) {
+  $item=Get-Item -LiteralPath (Join-Path $PSScriptRoot $name) -ErrorAction Stop
+  if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Missing or linked packaged file: $name" }
+}
 New-Item -ItemType Directory -Path $Prefix -ErrorAction Stop | Out-Null
-foreach ($name in $files) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $Prefix $name) }
-foreach ($name in @('examples','web')) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $Prefix $name) -Recurse }
+foreach ($name in @('examples','web')) { New-Item -ItemType Directory -Path (Join-Path $Prefix $name) -ErrorAction Stop | Out-Null }
+foreach ($name in ($files + $assets)) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $Prefix $name) }
 $entry=Join-Path $Prefix 'mhomebento.py'
 if ($CodeOnly) {
   & $py -X utf8 $entry version

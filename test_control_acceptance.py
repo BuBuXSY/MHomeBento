@@ -60,6 +60,10 @@ class PilotTests(unittest.TestCase):
         self.assertEqual(r["status"], "preview_ready")
         self.assertEqual(r["before_gateway_state"], "off")
         self.assertEqual(r["command_dispatch"], "not_attempted")
+        self.assertEqual(r["dispatch_stage"], "not_started")
+        self.assertFalse(r["owner_confirmation_received"])
+        self.assertFalse(r["final_preflight_passed"])
+        self.assertFalse(r["gateway_fresh_readback_matches"])
         self.assertFalse(r["physical_verification"])
         self.assertNotIn(self.device, p.stdout)
         self.assertNotIn("客厅", p.stdout)
@@ -88,6 +92,11 @@ class PilotTests(unittest.TestCase):
         self.assertEqual(r["status"], "simulation_match")
         self.assertTrue(r["gateway_command_readback_matches"])
         self.assertEqual(r["after_gateway_state"], "on")
+        self.assertEqual(r["dispatch_stage"], "fresh_gateway_readback_matches")
+        self.assertEqual(r["command_dispatch"], "receipt_received")
+        self.assertTrue(r["owner_confirmation_received"])
+        self.assertTrue(r["final_preflight_passed"])
+        self.assertTrue(r["gateway_fresh_readback_matches"])
         self.assertFalse(r["physical_verification"])
         self.assertFalse(r["owner_observation_matches"])
         self.gateway.backend.set.assert_called_once()
@@ -118,7 +127,10 @@ class PilotTests(unittest.TestCase):
             os.write(master, b"YES\n")
             out, _ = proc.communicate(timeout=20)
             self.assertEqual(proc.returncode, 0)
-            self.assertEqual(json.loads(out)["status"], "simulation_match")
+            r=json.loads(out)
+            self.assertEqual(r["status"], "simulation_match")
+            self.assertEqual(r["dispatch_stage"], "fresh_gateway_readback_matches")
+            self.assertTrue(r["gateway_fresh_readback_matches"])
             self.gateway.backend.set.assert_called_once()
         finally:
             if proc is not None and proc.poll() is None:
@@ -138,7 +150,12 @@ class PilotTests(unittest.TestCase):
         def changed(_):
             self.gateway.backend.states[self.device]["state"] = "on"
             return "YES"
-        self.assertEqual(self.execute(changed)["status"], "preflight_refused")
+        r=self.execute(changed)
+        self.assertEqual(r["status"], "preflight_refused")
+        self.assertTrue(r["owner_confirmation_received"])
+        self.assertFalse(r["final_preflight_passed"])
+        self.assertEqual(r["dispatch_stage"], "not_started")
+        self.assertEqual(r["command_dispatch"], "not_attempted")
         self.gateway.backend.set.assert_not_called()
 
     def test_uncertain_write_never_repeated(self):
@@ -146,8 +163,147 @@ class PilotTests(unittest.TestCase):
         r = self.execute(lambda _: "YES")
         self.assertEqual(r["status"], "dispatch_uncertain")
         self.assertEqual(r["command_dispatch"], "possibly_attempted")
+        self.assertEqual(r["dispatch_stage"], "rpc_envelope_received")
+        self.assertFalse(r["gateway_fresh_readback_matches"])
         self.gateway.backend.set.assert_called_once()
         self.assertNotIn("private provider exception", json.dumps(r))
+
+    @staticmethod
+    def is_write(data):
+        if not data:
+            return False
+        obj=json.loads(data)
+        params=obj.get("params", {})
+        return obj.get("method")=="tools/call" and params.get("name")=="set_device"
+
+    def test_before_transport_build_failure_is_proven_not_sent_both_pilots(self):
+        from urllib import request
+        original=request.Request
+        attempts=[]
+        def prepare(*args, **kw):
+            if self.is_write(kw.get("data")):
+                attempts.append(None)
+                raise ValueError("private local serialization or request failure")
+            return original(*args, **kw)
+        with patch("mcp_client.request.Request", side_effect=prepare):
+            r=self.execute(lambda _: "YES")
+            self.set_demo_state(self.device, color_temp_kelvin=3000)
+            s=self.execute_setting("color_temperature", 4500)
+        self.assertEqual(len(attempts),2)
+        for report in (r,s):
+            self.assertEqual(report["status"],"dispatch_not_started")
+            self.assertEqual(report["command_dispatch"],"not_attempted")
+            self.assertEqual(report["dispatch_stage"],"request_preparing")
+            self.assertTrue(report["owner_confirmation_received"])
+            self.assertTrue(report["final_preflight_passed"])
+            self.assertFalse(report["gateway_fresh_readback_matches"])
+            self.assertNotIn("private local",json.dumps(report))
+            self.assertNotIn(self.device,json.dumps(report))
+        self.gateway.backend.set.assert_not_called()
+
+    def test_after_transport_open_no_server_action_remains_uncertain(self):
+        from urllib.error import URLError
+        link=pilot.PilotLink(self.url,self.control,demo=True)
+        orig=link.opener.open
+        write_attempts=[]
+        def fail(req,*args,**kw):
+            if self.is_write(req.data):
+                write_attempts.append(None)
+                raise URLError("private connection failure")
+            return orig(req,*args,**kw)
+        with patch.object(link.opener,"open",side_effect=fail):
+            r=self.execute(lambda _: "YES",link=link)
+        self.assertEqual(r["status"], "dispatch_uncertain")
+        self.assertEqual(r["dispatch_stage"], "transport_open_started")
+        self.assertEqual(r["command_dispatch"], "possibly_attempted")
+        self.assertTrue(r["final_preflight_passed"])
+        self.assertEqual(len(write_attempts),1)
+        self.gateway.backend.set.assert_not_called()
+        self.assertNotIn("private connection",json.dumps(r))
+
+    def test_response_body_loss_after_applied_demo_remains_uncertain_no_retry(self):
+        from http.client import IncompleteRead
+        link=pilot.PilotLink(self.url,self.control,demo=True)
+        orig=link.opener.open
+        calls=[]
+        class ResponseLoss:
+            status=200
+            def __init__(self, headers):self.headers=headers
+            def __enter__(self):return self
+            def __exit__(self,*_):return False
+            def read(self,*_):raise IncompleteRead(b"")
+        def fail(req,*args,**kw):
+            if self.is_write(req.data):
+                calls.append(None)
+                with orig(req,*args,**kw) as response:
+                    return ResponseLoss(response.headers)
+            return orig(req,*args,**kw)
+        with patch.object(link.opener,"open",side_effect=fail):
+            r=self.execute(lambda _: "YES",link=link)
+        self.assertEqual(r["status"],"dispatch_uncertain")
+        self.assertEqual(r["command_dispatch"],"possibly_attempted")
+        self.assertEqual(r["dispatch_stage"],"http_response_started")
+        self.assertEqual(len(calls),1)
+        self.gateway.backend.set.assert_called_once()
+        self.assertEqual(self.gateway.backend.states[self.device]["state"],"on")
+
+    def test_http_error_response_is_not_non_execution_evidence(self):
+        from urllib.error import HTTPError
+        link=pilot.PilotLink(self.url,self.control,demo=True)
+        orig=link.opener.open
+        calls=[]
+        def rejected(req,*args,**kw):
+            if self.is_write(req.data):
+                calls.append(None)
+                raise HTTPError("http://127.0.0.1/mcp",403,"private context",{},None)
+            return orig(req,*args,**kw)
+        with patch.object(link.opener,"open",side_effect=rejected):
+            r=self.execute(lambda _: "YES",link=link)
+        self.assertEqual(r["status"],"dispatch_uncertain")
+        self.assertEqual(r["command_dispatch"],"possibly_attempted")
+        self.assertEqual(r["dispatch_stage"],"http_error_response_received")
+        self.assertEqual(len(calls),1)
+        self.gateway.backend.set.assert_not_called()
+        self.assertNotIn("private context",json.dumps(r))
+
+    def test_second_send_in_same_pilot_refused_without_erasing_phase(self):
+        link=pilot.PilotLink(self.url,self.control,demo=True)
+        call={"method":"tools/call","params":{"name":"set_device"}}
+        link._request_progress(call,"request_preparing")
+        link._request_progress(call,"transport_open_started")
+        with self.assertRaises(LinkError):
+            link._request_progress(call,"request_preparing")
+        self.assertEqual(link._pilot_write_phase,"transport_open_started")
+        self.gateway.backend.set.assert_not_called()
+
+    def test_exact_receipt_then_fresh_readback_failure_not_claimed_success(self):
+        link=pilot.PilotLink(self.url,self.control,demo=True)
+        real=link.exact_snapshot
+        invocations=[]
+        def snapshot(device):
+            invocations.append(None)
+            if len(invocations)==3:
+                raise LinkError("private readback failure")
+            return real(device)
+        with patch.object(link,"exact_snapshot",side_effect=snapshot):
+            r=self.execute(lambda _: "YES",link=link)
+        self.assertEqual(r["status"],"gateway_readback_unverified")
+        self.assertEqual(r["command_dispatch"],"receipt_received")
+        self.assertEqual(r["dispatch_stage"],"exact_receipt_received")
+        self.assertTrue(r["gateway_command_readback_matches"])
+        self.assertFalse(r["gateway_fresh_readback_matches"])
+        self.gateway.backend.set.assert_called_once()
+        self.assertNotIn("private readback",json.dumps(r))
+
+    def test_second_independent_preview_resets_local_phase_no_replay(self):
+        link=pilot.PilotLink(self.url,self.control,demo=True)
+        self.assertEqual(self.execute(lambda _:"YES",link=link)["dispatch_stage"],"fresh_gateway_readback_matches")
+        r=pilot.run_pilot(link,self.device,"off")
+        self.assertEqual(r["status"],"preview_ready")
+        self.assertEqual(r["dispatch_stage"],"not_started")
+        self.assertEqual(r["command_dispatch"],"not_attempted")
+        self.assertFalse(r["owner_confirmation_received"])
+        self.gateway.backend.set.assert_called_once()
 
     def test_receipt_mismatch_never_repeated(self):
         self.gateway.backend.set.side_effect = lambda *_: None

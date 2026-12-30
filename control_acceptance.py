@@ -121,6 +121,19 @@ class PilotLink(ManualControlLink):
         super().__init__(local_endpoint(url), token_file)
         self.demo = demo
         self.backend = None
+        self._pilot_write_phase = "not_started"
+
+    def _request_progress(self, message, phase):
+        # Only trace the existing one-device tool. Read-only requests (initial
+        # handshake, preflight and later readback) cannot overwrite this phase.
+        params = message.get("params")
+        if (message.get("method") == "tools/call" and isinstance(params, dict)
+                and params.get("name") == "set_device"):
+            if phase == "request_preparing" and self._pilot_write_phase != "not_started":
+                # A second send attempt in this pilot is forbidden, and
+                # cannot erase evidence of an earlier possible dispatch.
+                raise LinkError("Only one write attempt is permitted per pilot")
+            self._pilot_write_phase = phase
 
     def check_manual(self):
         info = super().check_manual()
@@ -196,6 +209,45 @@ class PilotLink(ManualControlLink):
         return identity, val, bounds
 
 
+class DispatchEvidence:
+    """Coarse local, in-memory attempt evidence; no request IDs or payloads retained."""
+    BEFORE_OPEN = {"not_started", "request_preparing"}
+
+    def __init__(self, link, receipt):
+        self.link = link
+        self.receipt = receipt
+        # Production CLI always uses PilotLink. For alternative/mock links that
+        # do not expose the actual send boundary, never infer absence of a send.
+        self.tracked = isinstance(link, PilotLink)
+        if self.tracked:
+            link._pilot_write_phase = "not_started"
+        receipt.update(owner_confirmation_received=False, final_preflight_passed=False,
+                       gateway_fresh_readback_matches=False)
+
+    def exact_envelope_available(self):
+        return not self.tracked or self.link._pilot_write_phase == "rpc_envelope_received"
+
+    def finish(self, status):
+        r = self.receipt
+        phase = self.link._pilot_write_phase if self.tracked else "untracked"
+        if r.get("command_dispatch") == "receipt_received":
+            r["dispatch_stage"] = ("fresh_gateway_readback_matches" if r.get("gateway_fresh_readback_matches")
+                                   else "exact_receipt_received")
+        else:
+            r["dispatch_stage"] = phase
+            if self.tracked and phase in self.BEFORE_OPEN:
+                r["command_dispatch"] = "not_attempted"
+                if status == "dispatch_uncertain":
+                    status = "dispatch_not_started"
+            elif self.tracked:
+                # Once transport invocation started, even no matching server
+                # log or a valid error reply cannot prove non-execution.
+                r["command_dispatch"] = "possibly_attempted"
+                status = "dispatch_uncertain"
+        r["status"] = status
+        return r
+
+
 def run_setting_pilot(link, device, operation, desired, *, apply=False, ask=input, show=lambda s: print(s, file=sys.stderr)):
     """Exact numerical gateway/App comparison; physical magnitude never asserted."""
     if not isinstance(device, str) or not ID_RE.fullmatch(device) or operation not in SETTINGS:
@@ -208,10 +260,10 @@ def run_setting_pilot(link, device, operation, desired, *, apply=False, ask=inpu
                "physical_numeric_verification": False, "command_dispatch": "not_attempted",
                "status": "preflight_refused"}
     authorized = False
+    evidence = DispatchEvidence(link, receipt)
 
     def finish(status):
-        receipt["status"] = status
-        return receipt
+        return evidence.finish(status)
 
     def power_observation(prompt):
         value = ask(prompt).strip().lower()
@@ -248,17 +300,21 @@ def run_setting_pilot(link, device, operation, desired, *, apply=False, ask=inpu
             show(prompt)
             if ask("确认这一次操作请输入 YES（其他输入取消）：").strip() != "YES":
                 return False
+            receipt["owner_confirmation_received"] = True
             fresh_identity, fresh_before, fresh_bounds = link.exact_setting_snapshot(device, operation, desired)
             if (fresh_identity, fresh_before, fresh_bounds) != (identity, before, bounds):
                 raise LinkError("Target or setting changed; no operation")
             authorized = True
+            receipt["final_preflight_passed"] = True
+            # Conservative fallback for any uninstrumented link. Evidence from
+            # the actual transport boundary replaces this on completion.
             receipt["command_dispatch"] = "possibly_attempted"
             return True
 
         result = link.control_once(device, operation, desired, confirmation)
         if not authorized:
             return finish("cancelled" if result.get("status") == "cancelled" else "preflight_refused")
-        if result.get("device_id") != device:
+        if result.get("device_id") != device or not evidence.exact_envelope_available():
             return finish("dispatch_uncertain")
         receipt["command_dispatch"] = "receipt_received"
         try:
@@ -275,6 +331,7 @@ def run_setting_pilot(link, device, operation, desired, *, apply=False, ask=inpu
         receipt.update(after_gateway_value=after, after_gateway_state="on")
         if after != desired:
             return finish("gateway_readback_unverified")
+        receipt["gateway_fresh_readback_matches"] = True
         if link.demo:
             return finish("simulation_match")
         receipt["owner_after_physical"] = power_observation("现场设备电源观察（on/off/unknown）：")
@@ -300,10 +357,10 @@ def run_pilot(link, device, desired, *, apply=False, ask=input, show=lambda s: p
                "owner_observation_matches": False, "command_dispatch": "not_attempted",
                "status": "preflight_refused"}
     authorized = False
+    evidence = DispatchEvidence(link, receipt)
 
     def finish(status):
-        receipt["status"] = status
-        return receipt
+        return evidence.finish(status)
 
     def query_observation(prompt):
         # Never interpret unknown or vague answers as off; don't reprompt.
@@ -336,12 +393,16 @@ def run_pilot(link, device, desired, *, apply=False, ask=input, show=lambda s: p
             show(prompt)
             if ask("确认这一次操作请输入 YES（其他输入取消）：").strip() != "YES":
                 return False
+            receipt["owner_confirmation_received"] = True
             # One final supported read-only check after human confirmation;
             # existing gateway execute() rechecks its device/grant before acting.
             fresh_identity, fresh_before = link.exact_snapshot(device)
             if fresh_identity != identity or fresh_before != before:
                 raise LinkError("Target or state changed; no operation")
             authorized = True
+            receipt["final_preflight_passed"] = True
+            # Conservative fallback for any uninstrumented link. Evidence from
+            # the actual transport boundary replaces this on completion.
             receipt["command_dispatch"] = "possibly_attempted"
             return True
 
@@ -350,7 +411,7 @@ def run_pilot(link, device, desired, *, apply=False, ask=input, show=lambda s: p
             return finish("cancelled")
         if not authorized:
             return finish("preflight_refused")
-        if result.get("device_id") != device:
+        if result.get("device_id") != device or not evidence.exact_envelope_available():
             return finish("dispatch_uncertain")
         receipt["command_dispatch"] = "receipt_received"
         reported = result.get("reported_state")
@@ -366,6 +427,7 @@ def run_pilot(link, device, desired, *, apply=False, ask=input, show=lambda s: p
         receipt["after_gateway_state"] = after
         if after != desired:
             return finish("gateway_readback_unverified")
+        receipt["gateway_fresh_readback_matches"] = True
         if link.demo:
             return finish("simulation_match")
         receipt["owner_after_physical"] = query_observation("现场实际观察（on/off/unknown）：")

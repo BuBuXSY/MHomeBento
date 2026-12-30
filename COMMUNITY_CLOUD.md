@@ -392,3 +392,72 @@ sanitized failure category and no partial transport result.
 若逐通道成功率与一组请求不同，只意味着本次对照结果不同，不能据此推断上游
 真实故障原因，更不能标记已修复。无法识别的错误仍为 `unclassified`，必须结合
 新的安全证据或米家 App 实测判断。
+
+### 🧩 失败回执证据层级 / Provider receipt evidence basis
+
+The pinned 5.0.0 provider's documented negative read/application error
+codes also include invalid request parameters, insufficient resources,
+internal error, invalid message format, invalid certificate, unavailable
+feature, invalid ID, and invalid property value. The gateway recognizes
+these only from the same bounded code envelopes already used by the read
+adapter. Source cross-check: the [5.0.0 PyPI release](https://pypi.org/project/mijiaAPI/5.0.0/)
+(`mijiaapi-5.0.0-py3-none-any.whl`, SHA-256
+`31792ead21e8d641cbe3126ed197aa00252eb8f1b680f3873029646bf6c7c8b3`:
+`mijiaAPI/errors.py`, `devices.py`, `mcp_server.py`) and
+[XiaoMi's MIoT error definitions](https://github.com/XiaoMi/ha_xiaomi_home/blob/main/custom_components/xiaomi_home/miot/i18n/zh-Hans.json).
+They are provider-reported meanings only. Unknown meanings, write/action/
+subscribe-only codes, unfamiliar positive codes (even an HTTP-looking
+number), and malformed envelopes do **not** become read causes. The
+gateway does not parse free-form timeout/authorization claims or expose
+raw code numbers, messages, IDs, labels or values.
+
+Each newly diagnosed failed property or channel has the existing
+`provider_reason` plus optional `provider_reason_basis`. This additional
+basis is evidence shape, **not another error or a root cause**.
+
+| Basis | Meaning / Safe next step |
+| --- | --- |
+| `exact_named_code` | An allowlisted code in the recognized named envelope, with exact current device-label/property binding. Follow the reported category; it is not a physical verification. |
+| `generic_code` | An allowlisted code in the recognized generic envelope for the requested receipt. It is not an independent assertion about the whole account or home. |
+| `exact_named_unclassified_code` / `generic_unclassified_code` | A code is present in a recognized envelope but has no allowed read meaning. Keep the cause unclassified. |
+| `named_identity_mismatch` | Recognized named shape but current expected label/property does not agree. Review exact enrollment/label evidence locally; never fuzzy-match or attribute the code. |
+| `malformed_or_unsupported_envelope` | Unrecognized exception or message shape; no causal interpretation. Inspect the sanitized report, not a raw/error-text upload. |
+| `unsafe_envelope` | Oversized/control/format-character-containing text rejected for interpretation. Do not send or log the discarded text. |
+| `binding_unavailable` | The expected binding itself is unsuitable for exact verification. Keep the cause unknown. |
+
+Older field receipts without a basis remain valid historical evidence;
+their missing basis cannot be reconstructed from an aggregate
+`unclassified` count. No new routine reads, retries, authorization
+attempts or credential access are introduced. On ordinary reads, the
+existing field/key and reason receipt counts remain the denominator.
+For an explicit switch comparison, the output includes per-arm
+`provider_reason_basis_counts`; equal status/reason counts still compare
+the original status and reason, not differences in envelope shape.
+
+If the provider reports request/schema/ID/value errors, inspect the
+dedicated gateway version and exact public property contract before
+further manual diagnosis. If it reports resource/service/internal errors
+or an unavailable feature, retain the error and check provider ownership/
+service availability or the official App. A certificate/authorization
+report does not justify disabling certificate validation or bypassing login;
+any authorization check must remain owner-operated. The explicit switch
+comparison stops before additional requests for these newly recognized
+restrictions.
+
+**Why group-versus-individual timeout can persist:** the inspected
+5.0.0 high-level property-list tool internally iterates the requested aliases
+and invokes its single-property API for each one. It is not a documented
+atomic multi-property transaction. Equal timeout receipts in both arms
+therefore are compatible with a shared upstream read path, not evidence
+that a gateway batching change will repair the device or that a specific
+network path, cloud component, or appliance failed. Use a single existing
+owner-authorized App observation to compare symptoms; do not keep re-running
+the diagnostic or claim restoration without a new valid receipt.
+
+中文：新增错误类别基于已核验的 5.0.0 上游与小米公开错误定义；未知错误、
+写入/动作专用错误、自由文本仍不猜测。新增 `provider_reason_basis` 用于区分
+完整具名/通用代码封装、封装匹配但代码未知、身份/属性不一致、非预期或不安全
+封装。原因仍为 `unclassified` 的回执不能通过此字段倒推出具体故障；历史缺失
+证据不能回填。证书/授权、参数/ID/格式、资源不足等明确拒绝会停止人工对照，
+不尝试绕过或重试。上游 5.0.0 的属性列表读取本身逐个调用单属性接口，因此成组和
+逐通道均超时不能直接证明网关或设备故障，也不能宣称已修复。

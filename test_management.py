@@ -26,7 +26,7 @@ class ManagementTests(unittest.TestCase):
         self.g.backend.read=MagicMock(side_effect=AssertionError("no read permitted"))
         out=self.g.tool("get_gateway_info",{},"read")
         self.assertEqual(out["devices"],2)
-        self.assertEqual(out["version"],"0.11.0")
+        self.assertEqual(out["version"],h.VERSION)
         self.assertEqual(out["mode"],"read_only")
         self.assertNotIn("token",json.dumps(out))
         with self.assertRaises(h.Rejected):self.g.tool("get_gateway_info",{"raw":True},"read")

@@ -2,9 +2,12 @@
 """Offline, aggregate-only capability evidence matrix and snapshot comparison from private MHomeBento audit pages."""
 import argparse
 from collections import Counter, defaultdict
+import hashlib
+import hmac
 import json
 import math
 import re
+import secrets
 from pathlib import Path
 import sys
 
@@ -14,10 +17,15 @@ try:
     from community_backend import PROVIDER_FAILURE_REASONS
 except ImportError:  # older gateway builds did not publish secondary failure reasons
     PROVIDER_FAILURE_REASONS = frozenset()
+try:
+    from community_backend import PROVIDER_REASON_BASES
+except ImportError:  # earlier audit schema does not carry basis receipts
+    PROVIDER_REASON_BASES = frozenset()
 from mhome import (DIAGNOSTIC_COUNTS, READ_REASONS, READ_REASON_STATUS, READ_FAILURE_CATEGORIES,
-                   PROVIDER_READ_FAILURE_CATEGORIES, GATEWAY_AUDIT_FAILURE_CATEGORIES, checked_field_diagnostics, property_receipt_fields)
-from mhomebento import DOMAINS, OPS
-from private_files import PrivateFileError, verify_private
+                   PROVIDER_READ_FAILURE_CATEGORIES, GATEWAY_AUDIT_FAILURE_CATEGORIES, PROVIDER_ERROR_FIELDS,
+                   checked_field_diagnostics, property_receipt_fields)
+from mhomebento import DOMAINS, OPS, ID_RE
+from private_files import PrivateFileError, verify_private, write_private_new
 
 MAX_FILE = 2 * 1024 * 1024
 MAX_ROWS = 10000
@@ -220,6 +228,13 @@ def receipt_reconciliation(diagnostics, reasons, field_reasons):
             "provider_reasons_by_scope":{k:dict(sorted((r,n) for r,n in v.items() if n))
                                          for k,v in by_scope.items()}}
 
+def basis_coverage(diagnostics,bases):
+    errors=diagnostics.get("provider_property_read_error",0)+diagnostics.get("provider_channel_read_error",0)
+    classified=sum(bases.values())
+    require(classified<=errors)
+    return {"counted_provider_errors":errors,"classified_basis_receipts":classified,
+            "without_basis":errors-classified}
+
 def aggregate(pages, config=None, coverage=None):
     require(isinstance(pages, list) and 1 <= len(pages) <= MAX_PAGES)
     if len(pages) == 1 and isinstance(pages[0], dict) and pages[0].get("status") == "awaiting_authorization":
@@ -353,6 +368,7 @@ def aggregate(pages, config=None, coverage=None):
     all_counts = Counter()
     all_reasons = Counter();all_diagnostics=Counter();all_read_reasons=Counter();all_read_failures=Counter()
     all_field_reasons=defaultdict(Counter)
+    all_bases=Counter()
     for (kind,category,model,spec_version), members in sorted(rows_by_group.items(),key=lambda x: tuple(str(k) if k is not None else "" for k in x[0])):
         count = len(members)
         statuses = Counter(r[0] for r in members)
@@ -362,7 +378,8 @@ def aggregate(pages, config=None, coverage=None):
         candidate_fields = candidate_names(kind,category) if backend == "community_cloud" else set()
         all_fields = set(candidate_fields)
         field_outcomes=defaultdict(Counter); field_details=defaultdict(Counter)
-        field_reasons=defaultdict(Counter); read_reasons=Counter(); read_failures=Counter()
+        field_reasons=defaultdict(Counter); field_bases=defaultdict(Counter)
+        read_reasons=Counter(); read_failures=Counter(); bases=Counter()
         for _,_,_,obs,diag,reasons,fields,read_reason,failure_category in members:
             diagnosed.update(diag)
             diagnosed_reasons.update(reasons)
@@ -374,6 +391,10 @@ def aggregate(pages, config=None, coverage=None):
                 if "provider_reason" in v:
                     field_reasons[f][v["provider_reason"]]+=1
                     all_field_reasons[f][v["provider_reason"]]+=1
+                    if "provider_reason_basis" in v:
+                        basis=v["provider_reason_basis"]
+                        require(basis in PROVIDER_REASON_BASES)
+                        field_bases[f][basis]+=1;bases[basis]+=1
             if obs is not None:
                 all_fields.update(obs[0] | obs[1] | obs[2])
         props = {}
@@ -395,6 +416,8 @@ def aggregate(pages, config=None, coverage=None):
             props[field]["field_diagnostic_counts"]=dict(sorted(field_outcomes[field].items()))
             props[field]["field_detail_counts"]=dict(sorted(field_details[field].items()))
             props[field]["field_provider_failure_reasons"]=dict(sorted(field_reasons[field].items()))
+            props[field]["field_provider_failure_reason_basis_counts"]=dict(sorted(field_bases[field].items()))
+            props[field]["field_provider_failure_reason_basis_coverage"]=basis_coverage(field_outcomes[field],field_bases[field])
             props[field]["field_diagnostic_sampled"]=sum(field_outcomes[field].values())
         # Keep status / channel receipts / property receipts distinct.
         # Legacy generic reasons cannot be assigned to channels by assumption.
@@ -407,13 +430,15 @@ def aggregate(pages, config=None, coverage=None):
                    "owner_control_permission":"not_inferred",
                    "physically_verified":0}
                for op in sorted(OPS.get(kind,()))}
-        all_reasons.update(diagnosed_reasons);all_diagnostics.update(diagnosed);all_read_reasons.update(read_reasons);all_read_failures.update(read_failures)
+        all_reasons.update(diagnosed_reasons);all_diagnostics.update(diagnosed);all_read_reasons.update(read_reasons);all_read_failures.update(read_failures);all_bases.update(bases)
         groups.append({"kind":kind,"category":category,"model":model,"spec_version":spec_version,
                        "model_source":"owner_selected_configuration_unverified_binding" if model else "not_available",
                        "audited_devices":count,"status_counts":{k:statuses[k] for k in STATUS},
                        "properties":props,"operations":ops,
                        "diagnostic_counts":dict(sorted(diagnosed.items())),
                        "provider_failure_reason_totals":dict(sorted(diagnosed_reasons.items())),
+                       **({"provider_failure_reason_basis_counts":dict(sorted(bases.items())),
+                           "provider_failure_reason_basis_coverage":basis_coverage(diagnosed,bases)} if backend=="community_cloud" else {}),
                        "provider_failure_reason_attribution_counts":split,
                        "channel_receipt_counts":receipt_counts(diagnosed,"channel"),
                        "property_receipt_counts":receipt_counts(diagnosed,"property"),
@@ -431,6 +456,8 @@ def aggregate(pages, config=None, coverage=None):
             "all_audited_status_reported":bool(audited) and audited == all_counts["reported"],
             "status_counts":{k:all_counts[k] for k in STATUS},
             "provider_failure_reason_totals":dict(sorted(all_reasons.items())),
+            **({"provider_failure_reason_basis_counts":dict(sorted(all_bases.items())),
+                "provider_failure_reason_basis_coverage":basis_coverage(all_diagnostics,all_bases)} if backend=="community_cloud" else {}),
             "diagnostic_counts":dict(sorted(all_diagnostics.items())),
             "channel_receipt_counts":receipt_counts(all_diagnostics,"channel"),
             "property_receipt_counts":receipt_counts(all_diagnostics,"property"),
@@ -468,14 +495,18 @@ def snapshot_summary(matrix):
                 "all_audited_status_reported","status_counts","read_reason_counts",
                 "provider_failure_reason_totals","channel_receipt_counts","property_receipt_counts",
                 "provider_failure_reason_attribution_counts")}|{
-                "read_failure_category_counts":matrix.get("read_failure_category_counts",{})}
+                "read_failure_category_counts":matrix.get("read_failure_category_counts",{}),
+                **({k:matrix[k] for k in ("provider_failure_reason_basis_counts","provider_failure_reason_basis_coverage")}
+                    if "provider_failure_reason_basis_counts" in matrix else {})}
 
 def cohort_summary(group):
     if group is None:return None
     return {k:group[k] for k in ("audited_devices","status_counts","read_reason_counts",
                                 "provider_failure_reason_totals","channel_receipt_counts",
                                 "property_receipt_counts","provider_failure_reason_attribution_counts")}|{
-                                "read_failure_category_counts":group.get("read_failure_category_counts",{})}
+                                "read_failure_category_counts":group.get("read_failure_category_counts",{}),
+                                **({k:group[k] for k in ("provider_failure_reason_basis_counts","provider_failure_reason_basis_coverage")}
+                                    if "provider_failure_reason_basis_counts" in group else {})}
 
 def timeout_field_summary(group,field):
     if group is None:return None
@@ -667,6 +698,359 @@ def compare(previous_pages,pages,previous_config=None,config=None,*,match_same_e
         report["comparison_basis"]="cohort_counts_and_owner_attested_exact_local_sampled_matches"
     return report
 
+# Owner-App comparison: a fixed checklist of UI FEATURES, never actual
+# appliance values. Nothing here connects to an App/account/device/provider
+# or invokes a write operation. Feature labels are review prompts, not
+# declared capabilities of the manufacturer's model.
+APP_DEVICE_STATES=("unreviewed","confirmed_same_device","not_found_in_app","identity_uncertain")
+APP_FEATURE_STATES=("unreviewed","visible_in_app","not_seen_in_app")
+APP_ONLY_KINDS=DOMAINS|{"unknown"}
+APP_GROUP_KEYS=GROUP_KEYS+("app_feature_profile",)
+
+def reading(field=None):
+    return ("read",field,None)
+
+def controlling(op=None):
+    return ("control",None,op)
+
+APP_PROFILES={
+    "light":{"power_read":reading("power_state"),"brightness_read":reading("brightness_percent"),
+             "color_temperature_read":reading("color_temperature_kelvin"),"power_control":controlling("power"),
+             "brightness_control":controlling("brightness"),"color_temperature_control":controlling("color_temperature"),
+             "color_effect_control":controlling()},
+    "night-light":{"battery_read":reading("battery_level"),"ambient_light_read":reading("illumination_lux"),
+                   "power_read":reading("power_state"),"power_control":controlling("power")},
+    "fan":{"power_read":reading("power_state"),"fan_speed_read":reading(),"power_control":controlling("power"),
+           "fan_speed_percentage_control":controlling("percentage"),"oscillation_control":controlling(),"mode_control":controlling()},
+    "air-purifier":{"power_read":reading("power_state"),"pm25_read":reading("pm25"),"pm10_read":reading(),
+                    "humidity_read":reading("humidity"),"filter_life_read":reading(),"fan_speed_read":reading(),
+                    "power_control":controlling("power"),"fan_speed_percentage_control":controlling("percentage"),
+                    "purifier_mode_control":controlling(),"filter_reset_control":controlling()},
+    "climate":{"power_read":reading("power_state"),"room_temperature_read":reading("temperature"),
+               "target_temperature_read":reading("target_temperature"),"humidity_read":reading("humidity"),
+               "hvac_mode_read":reading(),"fan_speed_read":reading(),"power_control":controlling(),
+               "cooling_temperature_control":controlling("cool_temperature"),"hvac_mode_control":controlling(),
+               "fan_speed_control":controlling(),"swing_control":controlling()},
+    "cover":{"position_read":reading("position_percent"),"movement_status_read":reading(),
+             "open_control":controlling(),"close_control":controlling(),"stop_control":controlling(),
+             "position_control":controlling()},
+    "vacuum":{"battery_read":reading("battery_level"),"cleaning_status_read":reading(),
+              "cleaning_mode_read":reading(),"map_display":reading(),"consumables_read":reading(),
+              "start_cleaning_control":controlling("vacuum_start"),"pause_cleaning_control":controlling("vacuum_pause"),
+              "dock_control":controlling("vacuum_dock"),"mode_control":controlling()},
+    "sensor":{"temperature_read":reading("temperature"),"humidity_read":reading("humidity"),
+              "battery_read":reading("battery_level"),"pm25_read":reading("pm25"),"pm10_read":reading()},
+    "binary_sensor":{"battery_read":reading("battery_level"),"contact_status_read":reading("contact_state_code"),
+                     "occupancy_status_read":reading("occupancy_state_code"),"motion_status_read":reading("motion_state_code")},
+    "switch":{"power_read":reading("power_state"),"multiple_channel_states_read":reading("@switch_channels"),
+              "power_control":controlling(),"multiple_channel_controls":controlling()},
+    "humidifier":{"power_read":reading("power_state"),"humidity_read":reading("humidity"),
+                  "target_humidity_read":reading(),"power_control":controlling(),"target_humidity_control":controlling()},
+    "media_player":{"power_read":reading("power_state"),"volume_read":reading("volume_percent"),
+                    "playback_status_read":reading("playing_state_code"),"mute_read":reading("muted"),
+                    "power_control":controlling(),"playback_control":controlling(),"volume_control":controlling()},
+}
+for _category,_rules in APPLIANCE_RULES.items():
+    APP_PROFILES[_category]={rule[2]+"_read":reading(rule[2]) for rule in _rules.values()}
+    APP_PROFILES[_category]["device_specific_controls"]=controlling()
+
+def app_profile(kind,category):
+    if category in APP_PROFILES:return category
+    if kind=="air_purifier":return "air-purifier"
+    require(kind in APP_PROFILES)
+    return kind
+
+def app_owner_context(pages,config):
+    """Validate the selected read-only audit and owner's exact local roster.
+    Never instantiate a Gateway (which might read credentials or network).
+    """
+    require(isinstance(config,dict) and type(config.get("allow_writes")) is bool)
+    backend=config.get("backend")
+    require(isinstance(backend,str) and backend in BACKENDS)
+    matrix=aggregate(pages,config if backend=="community_cloud" else None)
+    require(matrix["status"]=="aggregate_only" and matrix["backend"]==backend)
+    require(isinstance(config.get("devices"),list) and len(config["devices"])==matrix["enrolled_total"])
+    if backend=="community_cloud":
+        # Same checks as the opt-in exact local snapshot matching. Validate
+        # unique DIDs and the selected home; no private fields reach results.
+        private_bindings(config,matrix)
+        grouped=public_groups(config)
+    elif backend=="mijia_cloud":
+        require(config["allow_writes"] is False)
+        grouped={}
+    else:
+        grouped={}
+    rows=sampled_rows(pages)
+    roster={}
+    targets=set()
+    for d in config["devices"]:
+        require(isinstance(d,dict))
+        ident,kind=d.get("id"),d.get("kind")
+        require(isinstance(ident,str) and ID_RE.fullmatch(ident) and ident not in roster
+                and isinstance(kind,str) and kind in DOMAINS)
+        ops=valid_operation_list(d.get("allowed_ops",[]),kind)
+        if backend in {"community_cloud","mijia_cloud"}:
+            require(not ops)
+        if backend=="miot_lan" and "miot_read_properties" in d:
+            require(not ops)
+        target=d.get("community_did") if backend=="community_cloud" else d.get("cloud_did") if backend=="mijia_cloud" else d.get("entity_id") if backend=="ha" else d.get("ip") if backend=="miot_lan" else ident
+        require(isinstance(target,str) and 1<=len(target)<=120 and target not in targets)
+        if backend=="ha":require(re.fullmatch(kind+r"\.[a-z0-9_]+",target))
+        if backend in {"community_cloud","mijia_cloud"}:require(DID.fullmatch(target))
+        targets.add(target)
+        group=grouped.get(ident,(kind,None,None,None))
+        if ident in rows:require(rows[ident]["kind"]==kind)
+        profile=app_profile(kind,group[1])
+        # Keep only explicitly selected enrollment identity metadata. Do not
+        # touch token files/paths, credentials, names, addresses from readings,
+        # or serialise arbitrary private config or provider state.
+        identity_metadata={"backend":backend,"target":target,"kind":kind,
+                           "group":group+(profile,),"allowed_ops":sorted(ops),
+                           "owner_config_global_writes_enabled":config["allow_writes"],
+                           "extended_read_only":backend=="miot_lan" and "miot_read_properties" in d}
+        if backend=="community_cloud":identity_metadata["selected_home"]=config["community_home_id"]
+        for key in ("model","spec_type","spec_urn","ha_device_id"):
+            value=d.get(key)
+            require(value is None or isinstance(value,str) and 1<=len(value)<=512)
+            identity_metadata[key]=value
+        if backend=="ha" and identity_metadata["ha_device_id"] is not None:
+            require(re.fullmatch("[a-fA-F0-9]{32}",identity_metadata["ha_device_id"]))
+        roster[ident]={"group":group+(profile,),"features":APP_PROFILES[profile],"allowed_ops":ops,
+                       "extended_read_only":identity_metadata["extended_read_only"],
+                       "identity_metadata":identity_metadata}
+    require(set(rows)<=set(roster))
+    return matrix,roster,rows
+
+def app_binding_receipt(salt,ident,item):
+    # Salt is fresh for each worksheet; this is a stale-enrollment consistency
+    # check in a PRIVATE file, not an authentication mechanism or shareable
+    # pseudonym. No secret/credential is read, and no digest is published.
+    data=json.dumps([salt,ident,item["identity_metadata"]],sort_keys=True,
+                    ensure_ascii=False,separators=(",",":"),allow_nan=False)
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+def app_worksheet(matrix,roster,*,binding_salt=None):
+    # The worksheet remains on the owner's local private disk: IDs are
+    # limited to the local enrollment keys, never upstream DIDs or names.
+    salt=binding_salt if binding_salt is not None else secrets.token_hex(16)
+    require(isinstance(salt,str) and re.fullmatch("[0-9a-f]{32}",salt))
+    records=[]
+    for ident in sorted(roster):
+        item=roster[ident]
+        records.append({"id":ident,**dict(zip(APP_GROUP_KEYS,item["group"])),
+                        "local_binding_receipt":app_binding_receipt(salt,ident,item),
+                        "app_device_status":"unreviewed",
+                        "features":{f:"unreviewed" for f in sorted(item["features"])}})
+    return {"schema_version":1,"record_type":"owner_mi_home_app_checklist",
+            "backend":matrix["backend"],"scope":matrix["scope"],"simulation":matrix["simulation"],
+            "binding_salt":salt,"owner_attested_same_household_and_enrollment":False,
+            "app_inventory_review_complete":False,"app_only_kind_counts":{},"devices":records}
+
+def validate_app_worksheet(worksheet,matrix,roster):
+    require(isinstance(worksheet,dict) and isinstance(worksheet.get("binding_salt"),str)
+            and re.fullmatch("[0-9a-f]{32}",worksheet["binding_salt"]))
+    expected=app_worksheet(matrix,roster,binding_salt=worksheet["binding_salt"])
+    require(set(worksheet)==set(expected))
+    for k in ("schema_version","record_type","backend","scope","simulation"):
+        require(type(worksheet[k]) is type(expected[k]) and worksheet[k]==expected[k])
+    attested=worksheet["owner_attested_same_household_and_enrollment"]
+    complete=worksheet["app_inventory_review_complete"]
+    require(type(attested) is bool and type(complete) is bool)
+    app_only=worksheet["app_only_kind_counts"]
+    require(isinstance(app_only,dict) and all(k in APP_ONLY_KINDS and integer(v,1,MAX_ROWS) for k,v in app_only.items())
+            and sum(app_only.values())<=MAX_ROWS)
+    require(attested or not complete and not app_only)
+    rows=worksheet["devices"]
+    require(isinstance(rows,list) and len(rows)==len(roster))
+    identities={row["id"]:row for row in expected["devices"]}
+    reviewed={}
+    for row in rows:
+        require(isinstance(row,dict) and isinstance(row.get("id"),str)
+                and row["id"] in identities and row["id"] not in reviewed)
+        blank=identities[row["id"]]
+        require(set(row)==set(blank))
+        for k in APP_GROUP_KEYS:
+            require(type(row[k]) is type(blank[k]) and row[k]==blank[k])
+        receipt=row["local_binding_receipt"]
+        require(isinstance(receipt,str) and re.fullmatch("[0-9a-f]{64}",receipt)
+                and hmac.compare_digest(receipt,blank["local_binding_receipt"]))
+        device_status=row["app_device_status"]
+        features=row["features"]
+        require(isinstance(device_status,str) and device_status in APP_DEVICE_STATES)
+        require(isinstance(features,dict) and set(features)==set(blank["features"])
+                and all(isinstance(v,str) and v in APP_FEATURE_STATES for v in features.values()))
+        require(attested or device_status=="unreviewed")
+        # No App feature assertion on an unreviewed, missing, or ambiguously
+        # matched row. "Visible" is only owner-reported UI existence, no tap.
+        require(device_status=="confirmed_same_device" or all(v=="unreviewed" for v in features.values()))
+        if complete:require(device_status in {"confirmed_same_device","not_found_in_app"})
+        reviewed[row["id"]]=row
+    return reviewed
+
+def app_read_evidence(backend,kind,category,row,field):
+    if backend!="community_cloud":
+        # Current non-community audit omits property-level observations and
+        # receipts; detected operation is not a state readback.
+        return "property_detail_not_audited_for_backend"
+    if field is None:return "read_not_implemented_in_current_community_gateway"
+    possible=candidate_names(kind,category)
+    if category=="night-light":
+        # The provider also permits ordinary light properties if declared.
+        possible=possible|candidate_names("light",None)
+    channel=field=="@switch_channels" and kind=="switch"
+    mapped=channel or field in possible
+    if row is None:return "property_not_sampled" if mapped else "read_not_implemented_in_current_community_gateway"
+    obs=observations(row)
+    if obs is not None:
+        found,_,partial=obs
+        if channel:
+            if any(f.startswith("switch_channel:") for f in partial):return "partial_typed_observation"
+            if any(f.startswith("switch_channel:") for f in found):return "typed_observation_reported"
+        elif field in found:return "typed_observation_reported"
+        elif field in partial:return "partial_typed_observation"
+    if not mapped:return "read_not_implemented_in_current_community_gateway"
+    if row["status"]=="unavailable":return "gateway_unavailable"
+    if row["status"]=="query_failed":return "gateway_query_failed"
+    fields=row.get("field_diagnostics",{})
+    if channel:
+        diagnostics=[v for f,v in fields.items() if f.startswith("switch_channel:")]
+    else:
+        aliases={k for k,v in METRICS.items() if v==field}|{k for k,v in ENUM_FIELDS.items() if v==field}
+        if field=="power_state":aliases.add("on")
+        if field=="muted":aliases.add("mute")
+        keys={field}|{"property:"+key for key in aliases}
+        diagnostics=[v for f,v in fields.items() if f in keys]
+    if diagnostics:
+        outcomes={d["status"] for d in diagnostics}
+        if len(outcomes&VALID_RECEIPTS) and len(outcomes-VALID_RECEIPTS):
+            return "mixed_field_receipts"
+        if outcomes&VALID_RECEIPTS:return "valid_receipt_without_typed_observation"
+        if outcomes&PROVIDER_ERROR_FIELDS:return "provider_field_read_error"
+        if any(d.get("detail")=="public_readable_property_not_declared" for d in diagnostics):
+            return "property_not_declared_in_checked_public_spec"
+        if outcomes&{"missing_or_ambiguous_property","unverified_numeric_metadata","unverified_enum_metadata","unverified_appliance_metadata"}:
+            return "metadata_excluded_or_ambiguous"
+        return "nonvalid_field_receipt"
+    if row["status"]=="unknown":return "gateway_unknown"
+    return "property_not_reported_in_sample" if obs is not None else "property_not_sampled"
+
+def app_control_evidence(backend,kind,item,row,op,writes_enabled):
+    if op is None or op not in OPS.get(kind,()):
+        return "control_not_implemented","operation_not_implemented"
+    if backend in {"community_cloud","mijia_cloud"}:
+        return "backend_strictly_read_only","backend_read_only_no_permission"
+    if backend=="miot_lan" and (kind not in {"light","fan"} or item["extended_read_only"]):
+        return "control_not_implemented_for_backend_mapping","backend_mapping_read_only"
+    permission=("configured_allowlisted_global_writes_enabled_unverified" if writes_enabled else
+                "configured_allowlisted_global_writes_disabled") if op in item["allowed_ops"] else "not_allowlisted_in_owner_config"
+    if row is None:return "operation_not_sampled",permission
+    if row["status"]=="unavailable":return "gateway_unavailable",permission
+    if row["status"]=="query_failed":return "gateway_query_failed",permission
+    if row["status"]=="unknown":return "gateway_unknown",permission
+    if op in row["detected_operations"]:return "operation_detected_in_sample",permission
+    return "operation_not_detected_in_sample",permission
+
+def new_app_group():
+    return {"enrolled_devices":0,"audited_devices":0,"gateway_device_status_counts":Counter(),
+            "owner_app_device_status_counts":Counter(),"device_status_cross_counts":defaultdict(Counter),
+            "features":{}}
+
+def add_app_group(group,backend,item,row,review,writes_enabled):
+    group["enrolled_devices"]+=1
+    if row is not None:group["audited_devices"]+=1
+    gw_status=row["status"] if row is not None else "not_sampled"
+    app_status=review["app_device_status"]
+    group["gateway_device_status_counts"][gw_status]+=1
+    group["owner_app_device_status_counts"][app_status]+=1
+    group["device_status_cross_counts"][app_status][gw_status]+=1
+    kind,category=item["group"][:2]
+    for feature,(mode,field,op) in item["features"].items():
+        owner_status=review["features"][feature]
+        if mode=="read":
+            evidence=app_read_evidence(backend,kind,category,row,field)
+            permission="not_applicable_read"
+        else:
+            evidence,permission=app_control_evidence(backend,kind,item,row,op,writes_enabled)
+        f=group["features"].setdefault(feature,{"feature_kind":mode,"owner_app_visibility_counts":Counter(),
+                 "gateway_evidence_counts":Counter(),"owner_config_permission_counts":Counter(),
+                 "app_visibility_gateway_cross_counts":defaultdict(Counter)})
+        require(f["feature_kind"]==mode)
+        f["owner_app_visibility_counts"][owner_status]+=1
+        f["gateway_evidence_counts"][evidence]+=1
+        f["owner_config_permission_counts"][permission]+=1
+        f["app_visibility_gateway_cross_counts"][owner_status][evidence]+=1
+
+def canonical_app_group(group):
+    """Only aggregate counters; never retain an ID-derived order."""
+    result={k:group[k] for k in ("enrolled_devices","audited_devices")}
+    for k in ("gateway_device_status_counts","owner_app_device_status_counts"):
+        require(sum(group[k].values())==group["enrolled_devices"])
+        result[k]=dict(sorted(group[k].items()))
+    result["device_status_cross_counts"]={k:dict(sorted(v.items())) for k,v in sorted(group["device_status_cross_counts"].items())}
+    result["features"]={}
+    for name,f in sorted(group["features"].items()):
+        n=sum(f["owner_app_visibility_counts"].values())
+        require(sum(f["gateway_evidence_counts"].values())==n==sum(f["owner_config_permission_counts"].values()))
+        result["features"][name]={"feature_kind":f["feature_kind"],"applicable_enrolled_rows":n,
+                                   "current_read_token_verified_control_rows":0,"physically_verified_rows":0}
+        for k in ("owner_app_visibility_counts","gateway_evidence_counts","owner_config_permission_counts"):
+            result["features"][name][k]=dict(sorted(f[k].items()))
+        result["features"][name]["app_visibility_gateway_cross_counts"]={
+            k:dict(sorted(v.items())) for k,v in sorted(f["app_visibility_gateway_cross_counts"].items())}
+    return result
+
+def app_parity(pages,config,worksheet):
+    matrix,roster,rows=app_owner_context(pages,config)
+    reviewed=validate_app_worksheet(worksheet,matrix,roster)
+    groups={}
+    total=new_app_group()
+    for ident,item in roster.items():
+        group=groups.setdefault(item["group"],new_app_group())
+        for target in (total,group):
+            add_app_group(target,matrix["backend"],item,rows.get(ident),reviewed[ident],config["allow_writes"])
+    result=canonical_app_group(total)
+    complete=worksheet["app_inventory_review_complete"]
+    owner_devices=result["owner_app_device_status_counts"]
+    confirmed=owner_devices.get("confirmed_same_device",0)
+    return {"schema_version":1,"status":"owner_app_reconciliation_only","backend":matrix["backend"],
+            "scope":matrix["scope"],"simulation":matrix["simulation"],"gateway_version":matrix["gateway_version"],
+            "owner_attested_same_household_and_enrollment":worksheet["owner_attested_same_household_and_enrollment"],
+            "app_inventory_review_complete":complete,
+            "owner_reported_app_inventory_total":confirmed+sum(worksheet["app_only_kind_counts"].values()) if complete else None,
+            "owner_reported_app_only_kind_counts":dict(sorted(worksheet["app_only_kind_counts"].items())),
+            "owner_app_confirmed_rows":confirmed,
+            "audit_complete_for_enrolled_scope":matrix["complete_for_enrolled_scope"],
+            "owner_config_global_writes_enabled":config["allow_writes"],
+            "owner_app_all_confirmed_features_reviewed":bool(confirmed) and all(
+                v!="unreviewed" for r in reviewed.values() if r["app_device_status"]=="confirmed_same_device" for v in r["features"].values()),
+            **result,"groups":[{**dict(zip(APP_GROUP_KEYS,key)),**canonical_app_group(groups[key])} for key in sorted_keys(groups)],
+            "physical_verification":False,"control_commands_sent":0,
+            "owner_app_evidence_only":True,"app_account_accessed":False,
+            "note":"Owner-reported Mi Home App visibility only; no value, button press, actual feature execution or "
+                   "physical verification. Exact IDs were used locally to reconcile the selected enrollment roster and "
+                   "sampled audit; the owner attests App identity. Missing/incomplete App inventory is not a deficiency. "
+                   "A visible App feature does not establish device capability, mapping, authorization, permission or control. "
+                   "Unsupported labels describe the current gateway path, not manufacturer hardware. "
+                   "Owner config grant evidence is not effective control access; audit used read-only token. No provider query."}
+
+def create_app_worksheet(path,pages,config):
+    matrix,roster,_=app_owner_context(pages,config)
+    path=Path(path)
+    require(path.is_absolute() and path.parent.resolve(strict=True)==path.parent
+            and not str(path).startswith("\\") and not path.exists() and not path.is_symlink())
+    verify_private(path.parent,directory=True)
+    # Exclusive create; never replace/chmod an existing user file.
+    worksheet=app_worksheet(matrix,roster)
+    payload=json.dumps(worksheet,ensure_ascii=False,indent=2,allow_nan=False)
+    require(len(payload.encode("utf-8"))<=MAX_FILE)
+    write_private_new(path,payload)
+    verify_private(path)
+    return {"schema_version":1,"status":"private_app_checklist_created",
+            "enrolled_rows":len(roster),"template_contains_private_local_ids":True,
+            "physical_verification":False,"control_commands_sent":0,
+            "note":"Blank local worksheet only; review App without pressing controls. "
+                   "Keep it private. No identifier, path, value or account evidence exported."}
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--audit", action="append",type=Path,required=True,
@@ -679,9 +1063,18 @@ def main():
                    help="Earlier sweep's separately selected private config (required if comparison has current config)")
     p.add_argument("--match-same-enrollment",action="store_true",
                    help="Owner attests same home and enrollment identity; compare exact unchanged local bindings without exporting identifiers")
+    p.add_argument("--app-owner-config",type=Path,help="Private selected owner enrollment config for App reconciliation")
+    app=p.add_mutually_exclusive_group()
+    app.add_argument("--new-app-checklist",type=Path,help="Create a blank worksheet in a new owner-private local file")
+    app.add_argument("--app-checklist",type=Path,help="Compare completed owner-private App worksheet with audit; aggregate output only")
     args = p.parse_args()
     try:
         require(1 <= len(args.audit) <= MAX_PAGES)
+        app_mode=args.new_app_checklist is not None or args.app_checklist is not None
+        require(app_mode==(args.app_owner_config is not None))
+        if app_mode:
+            require(not args.previous_audit and args.previous_community_config is None and not args.match_same_enrollment
+                    and args.coverage is None and args.community_config is None)
         if args.previous_audit:
             require(1<=len(args.previous_audit)<=MAX_PAGES and args.coverage is None
                     and (args.previous_community_config is None)==(args.community_config is None)
@@ -690,11 +1083,19 @@ def main():
         else:
             require(args.previous_community_config is None and not args.match_same_enrollment)
         paths = args.audit + (args.previous_audit or []) + [
-            f for f in (args.community_config,args.previous_community_config,args.coverage) if f is not None]
+            f for f in (args.community_config,args.previous_community_config,args.coverage,args.app_owner_config,args.app_checklist) if f is not None]
         require(sum(f.stat().st_size for f in paths) <= MAX_INPUT_BYTES)
         pages=[read_private_json(f) for f in args.audit]
         config=read_private_json(args.community_config) if args.community_config else None
-        if args.previous_audit:
+        if app_mode:
+            owner=read_private_json(args.app_owner_config)
+            if args.new_app_checklist:
+                report=create_app_worksheet(args.new_app_checklist,pages,owner)
+                ok=True
+            else:
+                report=app_parity(pages,owner,read_private_json(args.app_checklist))
+                ok=report["app_inventory_review_complete"] and report["audit_complete_for_enrolled_scope"] and report["owner_app_all_confirmed_features_reviewed"]
+        elif args.previous_audit:
             report=compare([read_private_json(f) for f in args.previous_audit],pages,
                            read_private_json(args.previous_community_config) if args.previous_community_config else None,
                            config,match_same_enrollment=args.match_same_enrollment)
