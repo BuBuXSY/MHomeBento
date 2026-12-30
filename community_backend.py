@@ -28,7 +28,7 @@ CATEGORIES = {**LEGACY_CATEGORIES, "switch":"switch", "outlet":"switch",
               "night-light":"light", "occupancy-sensor":"binary_sensor",
               "magnet-sensor":"binary_sensor", "motion-sensor":"binary_sensor",
               "television":"media_player",
-              "airer":"sensor", "pet-drinking-fountain":"sensor", "water-dispenser":"sensor"}
+              "airer":"sensor", "pet-drinking-fountain":"sensor", "water-dispenser":"sensor", "gateway":"sensor"}
 # Only these provider methods are accessible. No generic RPC or authentication.
 TOOLS = {
     "list_homes": set(),
@@ -59,6 +59,12 @@ METRICS = {
 # Do not read IPs, Wi-Fi details, child devices, UV/heater/motor controls,
 # lock state, account metadata, or vendor arbitrary properties.
 APPLIANCE_RULES = {
+    # Only benign indicator/illumination observations; never light control,
+    # child-device enumeration, network settings, gateway status or alarm.
+    "gateway": {
+        "on": ("indicator-light", "enum", "gateway_indicator_code", None),
+        "illumination": ("illumination-sensor", "numeric", "illumination_lux", "lux"),
+    },
     "airer": {
         "fault": ("airer", "enum", "appliance_fault_code", None),
         "status": ("airer", "enum", "appliance_status_code", None),
@@ -162,6 +168,65 @@ def verified_switch_channels(urn, entries):
     return mapped if set(mapped.values())==expected and len(mapped)==len(expected) else {}
 
 
+# Public MIoT error meanings, limited to known code values observed in the
+# pinned provider's documented contract. Reasons are provider reports, NOT
+# verified causes or physical device states. See COMMUNITY_CLOUD.md.
+PROVIDER_FAILURE_CODES = {
+    -704042011: "reported_device_offline",
+    -10007: "reported_device_offline_or_missing",
+    -704042001: "reported_device_missing",
+    -704090001: "reported_device_missing",
+    -704014006: "reported_description_missing",
+    -706014006: "reported_description_missing",
+    -704040002: "reported_service_missing",
+    -704040003: "reported_property_missing",
+    -704030013: "reported_property_unreadable",
+    -705201013: "reported_property_unreadable",
+    -706012013: "reported_property_unreadable",
+    -704053036: "reported_timeout",
+    -704083036: "reported_timeout",
+    -10006: "reported_timeout",
+    -10005: "reported_permission_denied",
+    -10020: "reported_authorization_error",
+    -10030: "reported_authorization_error",
+    -704010000: "reported_authorization_error",
+    -10001: "reported_service_unavailable",
+    -704053100: "reported_device_state_restriction",
+}
+PROVIDER_FAILURE_REASONS = frozenset(PROVIDER_FAILURE_CODES.values()) | {"unclassified"}
+
+def classify_provider_failure(value, name, key):
+    """Decode only a bounded recognized upstream read-error envelope.
+
+    The device label is verified in memory against the fresh directory to
+    prevent interpreting a different property's or device's error. Unknown
+    formats/codes stay unclassified. Never export the label, code text or message.
+    """
+    if not isinstance(value,str) or len(value)>512 or any(ord(c)<32 or 127<=ord(c)<=159 for c in value):
+        return "unclassified"
+    if not isinstance(name,str) or not isinstance(key,str):
+        return "unclassified"
+    prefix=f"<读取失败: 获取设备 '{name}' 的属性 '{key}' 时失败, code: "
+    generic="<读取失败: code: "
+    if value.startswith(prefix):
+        suffix=value[len(prefix):]
+    elif value.startswith(generic):
+        # A request/API error may not mention device/property; report only
+        # its provider-supplied code in the context of the requested key.
+        suffix=value[len(generic):]
+    else:
+        return "unclassified"
+    match=re.fullmatch(r"(-[0-9]{1,9}), message: [^<>]{1,160}>",suffix)
+    return PROVIDER_FAILURE_CODES.get(int(match[1]),"unclassified") if match else "unclassified"
+
+
+def record_value_diagnostic(props,key,valid,counts,reasons,name):
+    status=value_diagnostic(props,key,valid)
+    counts[status]+=1
+    if status=="provider_property_read_error":
+        reasons[classify_provider_failure(props[key],name,key)]+=1
+
+
 def value_diagnostic(props, key, valid):
     """Classify missing/failed/malformed readings without exporting raw strings."""
     if key not in props:return "missing_property_value"
@@ -182,13 +247,24 @@ def appliance_contract(urn, entries, category):
     for key,(service,kind,field,unit) in rules.items():
         related=[p for p in entries if isinstance(p,dict) and isinstance(p.get("name"),str)
                  and (p["name"]==key or p["name"].startswith((key+"-",key+"_")))]
+        if (category=="gateway" and key=="on" and
+            urn=="urn:miot-spec-v2:device:gateway:0000A019:lumi-mgl03:1"):
+            # The pinned public MGL03 v1 spec has indicator/on at (6,6),
+            # and a DISTINCT vendor accidental-deletion/on-off at (7,1).
+            # The latter is not a flattened duplicate alias and is NEVER read.
+            # Do not generalize this exception to models or other aliases.
+            related=[p for p in related if not (p["name"]=="on-off" and
+                p.get("method")=={"siid":7,"piid":1} and p.get("type")=="uint")]
         if len(related)!=1 or related[0]["name"]!=key:
             counts["missing_or_ambiguous_property"]+=1;continue
         p=related[0];m=p.get("method");fmt=p.get("type")
         if not isinstance(m,dict) or p.get("rw") not in {"r","rw"} or any(type(m.get(k)) is not int or not 1<=m[k]<=65535 for k in ("siid","piid")):
             counts["unverified_appliance_metadata"]+=1;continue
+        # Also ensure provider target tuple isn't claimed by another alias.
+        same_tuple=[entry for entry in entries if isinstance(entry,dict) and isinstance(entry.get("method"),dict)
+                    and entry["method"].get("siid")==m["siid"] and entry["method"].get("piid")==m["piid"]]
         hits=[x for x in public if x["siid"]==m["siid"] and x["piid"]==m["piid"]]
-        if len(hits)!=1:
+        if len(hits)!=1 or (category=="gateway" and len(same_tuple)!=1):
             counts["unverified_appliance_metadata"]+=1;continue
         x=hits[0];pf=x.get("format")
         if x.get("service")!=service or x.get("property")!=key or not isinstance(pf,str) or not (pf==fmt or (fmt in {"int","uint"} and pf.startswith(fmt))):
@@ -210,7 +286,7 @@ def appliance_contract(urn, entries, category):
     return verified,counts
 
 
-def appliance_values(props, verified, counts):
+def appliance_values(props, verified, counts, reasons, name):
     attributes={}
     for key,(field,fmt,values,bounds) in verified.items():
         v=props.get(key)
@@ -220,7 +296,7 @@ def appliance_values(props, verified, counts):
         elif type(v) in ((int,float) if fmt=="float" else (int,)):
             try:valid=math.isfinite(v) and bounds[0]<=v<=bounds[1]
             except OverflowError:pass
-        counts[value_diagnostic(props,key,valid)]+=1
+        record_value_diagnostic(props,key,valid,counts,reasons,name)
         if valid:attributes[field]=v
     return attributes
 
@@ -531,17 +607,19 @@ class MijiaProvider:
             except (OSError,ValueError,TypeError,KeyError,AttributeError,OverflowError):
                 contract,counts={},Counter({"unverified_appliance_metadata":1})
             attrs={}
+            reasons=Counter()
             if contract:
                 props=yield "get_device_properties",{"did":d["community_did"],"prop_names":list(contract)}
                 if not isinstance(props,dict):raise BridgeError("Unexpected appliance properties")
-                attrs=appliance_values(props,contract,counts)
+                attrs=appliance_values(props,contract,counts,reasons,matched["name"])
             return {"state":"measurement" if attrs else "unknown","attributes":attrs,
                     "source":"community_provider_read_only","read_diagnostics":{
                         "reason":"reported" if attrs else "no_valid_value" if contract else "no_verified_property",
-                        "counts":dict(counts)}}
+                        "counts":dict(counts),"provider_failure_reasons":dict(reasons)}}
         verified = {}
         enum_values = {}
         failures = Counter()
+        reasons = Counter()
         public_fetch_failed = False
         channel_map={}
         if d["category"]=="switch":
@@ -612,13 +690,15 @@ class MijiaProvider:
                     failures["null_channel_value"]+=1
                 elif isinstance(v,str) and v.startswith("<读取失败: ") and v.endswith(">"):
                     failures["provider_channel_read_error"]+=1
+                    reasons[classify_provider_failure(v,matched["name"],alias)]+=1
                 else:
                     failures["invalid_channel_value"]+=1
                 channels[f"{sid}:{pid}"]=v if type(v) is bool else None
             complete=all(type(x) is bool for x in channels.values())
             return {"state":"measurement" if complete else "unknown",
                     "attributes":{"switch_channel_states":channels},"source":"community_provider_read_only",
-                    "read_diagnostics":{"reason":"reported" if complete else "no_valid_value","counts":dict(failures)}}
+                    "read_diagnostics":{"reason":"reported" if complete else "no_valid_value","counts":dict(failures),
+                                        "provider_failure_reasons":dict(reasons)}}
         if not verified:
             return {"state":"unknown","attributes":{},"source":"community_provider_read_only",
                     "read_diagnostics":{"reason":"no_verified_property","counts":dict(failures)}}
@@ -641,14 +721,14 @@ class MijiaProvider:
                         attributes[METRICS[key]] = v
                 except OverflowError:
                     pass
-            failures[value_diagnostic(props,key,(key=="on" and type(power) is bool) or len(attributes)>before)]+=1
+            record_value_diagnostic(props,key,(key=="on" and type(power) is bool) or len(attributes)>before,failures,reasons,matched["name"])
         # A verified numeric observation is a reported measurement, not a
         # power state. Never convert it to on/off.
         if state == "unknown" and attributes:
             state = "measurement"
         return {"state":state, "attributes":attributes, "source":"community_provider_read_only",
                 "read_diagnostics":{"reason":"reported" if state != "unknown" else "no_valid_value",
-                                    "counts":dict(failures)}}
+                                    "counts":dict(failures),"provider_failure_reasons":dict(reasons)}}
 
 
     def set(self, d, op, value):

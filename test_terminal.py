@@ -139,6 +139,69 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(r["batch_chunks"][1]["timing_source"],"missing")
         self.assertEqual(r["counts"]["unknown"],5)
 
+    def test_audit_without_optional_community_module(self):
+        import builtins
+        original=builtins.__import__
+        def blocked(name,*args,**kwargs):
+            if name=="community_backend":raise ImportError("Optional module omitted")
+            return original(name,*args,**kwargs)
+        row={"id":"lamp","kind":"light"}
+        reply={"device":row,"read_status":"reported","physical_verification":False,
+               "read_diagnostics":{"reason":"reported","counts":{}}}
+        with unittest.mock.patch.object(builtins,"__import__",side_effect=blocked):
+            self.assertEqual(t.audit_record(row,reply)["status"],"reported")
+            # Failure reasons from a malformed backend cannot add dependencies.
+            bad=dict(reply,read_diagnostics={"reason":"reported","counts":{"provider_property_read_error":1},
+                "provider_failure_reasons":{"reported_timeout":1}})
+            self.assertNotIn("provider_failure_reasons",t.audit_record(row,bad))
+
+    def test_audit_finite_provider_reason_totals_and_consistency(self):
+        link=MagicMock();link.info={"mode":"read_only","scope":"experimental_mi_home","backend":"community_cloud","client_id":"owner","devices":2}
+        rows=[{"id":"d0","kind":"switch"},{"id":"d1","kind":"switch"}]
+        diagnostics=[
+            {"reason":"no_valid_value","counts":{"provider_channel_read_error":2},"provider_failure_reasons":{"reported_timeout":1,"unclassified":1,"private token":1}},
+            {"reason":"no_valid_value","counts":{"provider_channel_read_error":1},"provider_failure_reasons":{"reported_timeout":8}},
+        ]
+        response={"total":2,"devices":[{"device":row,"state":"unknown","attributes":{},"read_diagnostics":d} for row,d in zip(rows,diagnostics)]}
+        with unittest.mock.patch.object(t,"read_command",side_effect=[{"devices":rows},response]):
+            report=t.audit(link,batch=True,limit=2)
+        self.assertEqual(report["read_diagnostic_totals"]["provider_channel_read_error"],3)
+        self.assertEqual(report["provider_failure_reason_totals"],{"reported_timeout":1,"unclassified":1})
+        self.assertNotIn("provider_failure_reasons",report["devices"][1])
+        self.assertNotIn("private token",json.dumps(report))
+        self.assertEqual(report["counts"]["unknown"],2)
+
+    def test_cli_community_gateway_receipts_and_error_reasons(self):
+        import community_backend as c
+        row={"id":"community_switch","community_did":"test_did","model":"yoohoo.switch.bln32","kind":"switch",
+             "category":"switch","name":"Private switch","room":"Private room","allowed_ops":[],
+             "spec_type":"urn:miot-spec-v2:device:switch:0000A003:yoohoo-bln32:1:0000C809"}
+        gate=dict(row,id="community_gateway",community_did="gate",model="lumi.gateway.mgl03",
+                  kind="sensor",category="gateway",spec_type="urn:miot-spec-v2:device:gateway:0000A019:lumi-mgl03:1")
+        states=[{"state":"unknown","attributes":{"switch_channel_states":{"2:1":None,"3:1":None}},
+                 "read_diagnostics":{"reason":"no_valid_value","counts":{"provider_channel_read_error":2},
+                 "provider_failure_reasons":{"reported_timeout":1,"reported_property_unreadable":1}}},
+                {"state":"measurement","attributes":{"gateway_indicator_code":1},
+                 "read_diagnostics":{"reason":"reported","counts":{"valid_property_value":1},"provider_failure_reasons":{}}}]
+        config={"backend":"community_cloud","experimental_mi_home":True,"allow_writes":False,"allowed_hosts":[self.host],
+                "read_token_file":"read.token","devices":[row,gate],"clients":[]}
+        with unittest.mock.patch.object(c,"MijiaProvider") as cls:
+            provider=cls.return_value;provider.discover.return_value=[row,gate]
+            provider.read_many.return_value={"batch_states":states}
+            self.s.gateway=h.Gateway(config,self.root)
+            r=self.cli("--json","audit","--batch","--values","--progress","--limit","2")
+            self.assertEqual(r.returncode,1,r.stderr)
+            report=json.loads(r.stdout)
+            self.assertEqual(report["provider_failure_reason_totals"],{"reported_timeout":1,"reported_property_unreadable":1})
+            self.assertEqual(report["devices"][1]["read_observation"]["attributes"],{"gateway_indicator_code":1})
+            self.assertEqual(report["counts"]["unknown"],1)
+            self.assertEqual(report["counts"]["reported"],1)
+            self.assertEqual(report["control_commands_sent"],0)
+            self.assertNotIn("Private switch",r.stdout+r.stderr)
+            self.assertNotIn("test_did",r.stdout+r.stderr)
+            self.assertNotIn("Private room",r.stdout+r.stderr)
+            provider.set.assert_not_called()
+
     def test_audit_standalone_not_a_verified_home(self):
         link=MagicMock()
         link.info={"mode":"read_only","scope":"awaiting_official_authorization","backend":"standalone"}

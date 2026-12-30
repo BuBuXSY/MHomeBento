@@ -16,6 +16,7 @@ COMMON = (
     "miot_spec.py", "cloud_bridge.py", "lite_backend.py", "maintenance.py",
     "status_watch.py", "container_backend.py", "container_runtime.py", "miot_enrollment.py", "miot_lan_extended.py",
     "community_backend.py", "community_setup.py", "native_grant.py", "startup.py", "COMMUNITY_CLOUD.md", "STARTUP.md",
+    "capability_matrix.py", "control_acceptance.py", "event_history.py", "scene_preview.py", "SCENE_PREVIEW.md", "CAPABILITY_MATRIX.md", "CONTROL_ACCEPTANCE.md", "EVENT_HISTORY.md", "OFFICIAL_CAPABILITIES.md",
     "LITE_BACKEND.md", "MAINTENANCE.md", "STATUS_WATCH.md", "CONTAINER.md", "MIOT_NATIVE.md",
     "README.md", "README.en.md", "SECURITY.md", "CHANGELOG.md", "LICENSE",
     "requirements-miot.txt", "requirements-cloud.txt", "requirements-community.txt",

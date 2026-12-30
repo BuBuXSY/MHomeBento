@@ -1,6 +1,12 @@
 # 📝 Changelog
 
 ## 0.11.0
+- Add sensor-only gateway indicator code/illumination candidates with exact public tuple/type/range checks; classify only bounded recognized provider failure envelopes/codes, keep unknown failures unclassified and never infer physical state. No new calls, retries, network credentials or gateway control.
+- App-parity work: offline model/property capability matrix separates observed/unsampled, candidate/detected and current role permissions; optional owner-private model grouping, no additional requests or physical-control inference.
+- Owner-only ordinary light/fan power pilot: local preview, existing manual single-action path, explicit TTY confirmation, fresh gateway readback and separately attributed owner physical/App observations. No new MCP write tools, cloud writes or auto-retry.
+- Owner-local fixed ordinary light/fan scene add/replace/remove proposals, exact already granted operations and bounded values, new private sibling only, never apply or issue a ticket.
+- Optional bounded local event-history capture and offline review of existing watcher records; anonymized private archive and emoji summary, no background/cloud polling, external notification or automation execution.
+- Bilingual official capability and authorization roadmap for pairing, device sharing, firmware, scenes, consumables and specialized features; both READMEs, native installers and source packages synchronized.
 - Independent community read-only appliance candidates: clothes airer, pet drinking fountain and water dispenser; exact public service/property tuple, types, ranges, units and enum validation, no actuation. Add anonymous typed property diagnostic totals and opt-in stderr progress for bounded audits, without additional requests.
 - Visual refresh: bilingual landing sections, source-bundled SVG brand banner, quick demo and backend comparison, responsive read-only dashboard, grouped emoji terminal menu and exact typed channel receipt badges. No new network requests, credentials, write tools or control permissions.
 - Pilot hardening: anonymized multi-channel value failure counts, per-chunk timing coverage including the final singleton, clear occupied-port failure and exclusive numeric loopback listener for foreground and guarded startup. No state inference or new control path.

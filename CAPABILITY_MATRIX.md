@@ -1,0 +1,109 @@
+# 🧩 设备型号与属性能力矩阵 / Device capability evidence matrix
+
+**离线、只读、无额外上游查询。** `capability_matrix.py` summarises existing
+private `mhome.py --json audit` responses into counts by gateway kind, and
+optionally the exact configured community model. It does not connect to a
+gateway, read account credentials, perform a new probe, or send an action.
+A model label must agree with the structured MIoT URN in the optional owner
+configuration; otherwise the report omits it. This is a configured identity,
+not an independently authenticated model name.
+
+## 📋 同一次验收 / One household, one sweep
+
+For a local reader, first use the existing private gateway and read token. The
+owner chooses a **new private local directory** for temporary audit reports. Do
+not store or paste raw audit JSON publicly; it contains local device IDs and,
+with `--values`, private measurements.
+
+Example on Linux/macOS/OpenWrt, after choosing physical absolute paths:
+
+```sh
+umask 077
+REPORT_DIR="$(mktemp -d)"
+REPORT_DIR="$(cd "$REPORT_DIR" && pwd -P)"
+# Example: existing owner gateway on local port 9271.
+# Use --values only for the independent community backend.
+python3 mhome.py --url http://127.0.0.1:9271/mcp \
+  --token-file /absolute/private/config/read.token --json \
+  audit --offset 0 --limit 5 --values --batch --progress > "$REPORT_DIR/page0.json"
+# If next_offset is 5, continue the SAME gateway / credential / home / sweep:
+python3 mhome.py --url http://127.0.0.1:9271/mcp \
+  --token-file /absolute/private/config/read.token --json \
+  audit --offset 5 --limit 5 --values --batch --progress > "$REPORT_DIR/page5.json"
+# Reuse any existing completed audit files instead of repeating these queries.
+python3 capability_matrix.py --audit "$REPORT_DIR/page0.json" \
+  --audit "$REPORT_DIR/page5.json" \
+  --community-config /absolute/private/config/config.json
+```
+
+For ordinary non-community backends, omit `--values`, `--batch` and
+`--community-config`. For a scoped client omit `--batch`. Private local files
+and their containing directory must satisfy the project's existing owner-only
+POSIX or Windows ACL checks (Windows: use an owner-only local NTFS directory;
+invoke `python -X utf8`). Inputs must be existing physical absolute files,
+not shared drives, symlinks or hard links. No input is modified.
+A nonzero exit of the audit command can still represent a valid partially
+reported page; inspect the JSON counts rather than repeating the same query.
+
+`--community-config` is optional and reads only the explicitly selected
+community gateway JSON for its configured identity grouping. It never follows
+any paths in that configuration, requests the provider, or reads token or
+authorization files. The same internal IDs and kinds must match all audited
+rows. Public-looking model labels are emitted only when the model and full
+URN's vendor/model/category components are consistent. For the most
+privacy-preserving result, omit this option to group by kind only.
+Model labels themselves can reveal what products a household owns, so even
+aggregates should only be shared after the owner reviews the output.
+
+Optionally add `--coverage /absolute/private/coverage.json` from an existing
+`community_setup.py coverage` report. Its directory counts remain a **separate
+snapshot**, not a denominator silently mixed with another audit or proof of
+full Mi Home App enrollment.
+
+## 📊 如何读矩阵 / Reading the evidence
+
+- `reported_typed_observation`: count of devices reporting this sanitized
+  field on this audit. Only presence/typing is counted, **never its value**.
+  Switch channels use exact `SIID:PIID` labels, not guessed ordinal positions.
+- `partial_typed_observation`: validated boolean switch-channel values on a
+  device still reported as overall unknown. This does not promote the device
+  to reported or imply device-wide power.
+- `not_reported_in_sample`: field absent, null, invalid, or not reported by
+  a sampled device. It does not establish unsupported capability.
+- `not_sampled`: page lacked `--values` or request returned no observation.
+- `provider_failure_reason_totals`: optional, sanitized secondary attribute/
+  channel failure classifications; row counts must sum to the existing primary
+  provider read errors and match supplied page totals. No raw provider text is
+  accepted. These are not additional errors or additional devices. Older audit
+  pages without reason fields remain usable.
+- `gateway_candidate`: category/kind allowlist considers this property; it
+  does not prove the model declares it. `declared_model_support` is unknown
+  from these audit inputs. New static fields follow the actual backend
+  allowlist, not a separate expanding list of arbitrary remote methods.
+- `detected_in_current_state`: gateway verified an operation could fit
+  this current state and capability evidence, not that it can be executed.
+- `currently_verified_for_read_token`: intentionally zero in this workflow.
+  Input claiming write authorization is rejected. `owner_control_permission`
+  is not inferred; `physically_verified` is always zero.
+- `complete_for_matching_scope`: all expected offsets supplied exactly once;
+  filtered/limited scopes are not an overall home inventory. A gap, duplicate
+  internal ID or contradictory metadata is not silently counted as complete.
+  Pages must originate from ONE sweep; offline files cannot prove unchanged
+  identity or capture timestamps. `complete_for_enrolled_scope` additionally
+  requires the matching count to equal the enrolled count for that credential.
+- `all_audited_status_reported` can be true for a partial scan. Both coverage
+  and observed-status quality must be evaluated deliberately.
+
+The CLI returns 0 only when the matching scope is fully represented and all
+audited states are reported, 1 for partial/unreported/pending/no-device results,
+and 2 for invalid/unreadable/inconsistent input. No exit code is a release gate
+or proof of MIoT App parity. JSON is aggregate only, with no names, IDs, room
+labels, raw provider responses, actual values, token paths or credentials.
+
+## 🧪 本地测试 / Verification
+
+`python -m unittest -v test_capability_matrix` exercises real demo HTTP MCP
+`mhome.py audit` -> private JSON -> matrix CLI, private input rejection,
+deduplication, pagination gaps, model mismatch omission, typed states,
+unreported values and role/physical-verification boundaries. No real Xiaomi
+account, actual home appliance, remote write or App UI used.
