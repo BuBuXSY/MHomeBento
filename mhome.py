@@ -121,6 +121,18 @@ def audit_record(row, data, *, values=False):
         result["read_reason"]=diagnostic["reason"]
         raw_counts=diagnostic.get("counts",{})
         if isinstance(raw_counts,dict):result["read_diagnostic_counts"]={k:v for k,v in raw_counts.items() if k in DIAGNOSTIC_COUNTS and type(v) is int and 0<=v<=10}
+        raw_reasons=diagnostic.get("provider_failure_reasons",{})
+        errors=sum(result.get("read_diagnostic_counts",{}).get(k,0) for k in ("provider_property_read_error","provider_channel_read_error"))
+        if errors and isinstance(raw_reasons,dict) and raw_reasons:
+            try:
+                from community_backend import PROVIDER_FAILURE_REASONS
+            except ImportError:
+                # Minimal HA/Demo container omits the optional provider.
+                PROVIDER_FAILURE_REASONS=frozenset()
+            reasons={k:v for k,v in raw_reasons.items() if k in PROVIDER_FAILURE_REASONS and type(v) is int and 1<=v<=10}
+            # An inconsistent response cannot add phantom error reasons.
+            if reasons and sum(reasons.values())==errors:
+                result["provider_failure_reasons"]=reasons
         timing=diagnostic.get("timing_ms")
         if isinstance(timing,dict):result["provider_timing_ms"]=audit_timing(timing)
     for field in ("detected_operations","currently_verified_operations"):
@@ -253,6 +265,11 @@ def audit(link, offset=0, limit=5, room=None, *, batch=False, values=False, prog
         for key,value in row.get("read_diagnostic_counts",{}).items():
             totals[key]=totals.get(key,0)+value
     report["read_diagnostic_totals"]=totals
+    reason_totals={}
+    for row in report["devices"]:
+        for key,value in row.get("provider_failure_reasons",{}).items():
+            reason_totals[key]=reason_totals.get(key,0)+value
+    report["provider_failure_reason_totals"]=reason_totals
     report.update(status="page_checked", counts=counts, elapsed_ms=max(0,round((time.monotonic()-audit_started)*1000)),
                   all_page_reported=bool(report["devices"]) and counts["reported"]==len(report["devices"]),
                   note="State and capability reports only. Read-token permissions are not owner control permissions. Compare against the Mi Home app; unlisted devices and physical actions are not verified.")
@@ -270,6 +287,17 @@ def pretty_audit(report):
         lines.append("  "+safe(row["id"])+" · "+safe(row["status"])+" · 检测能力 "+safe(", ".join(row["detected_operations"]) or "无"))
         if "read_observation" in row:
             lines.append("    🔎 "+safe(row["read_observation"]))
+    if report.get("provider_failure_reason_totals"):
+        labels={"reported_device_offline":"上游报告离线","reported_device_offline_or_missing":"上游报告离线或不存在",
+                "reported_device_missing":"上游未找到设备","reported_description_missing":"上游缺设备描述",
+                "reported_service_missing":"上游未找到服务","reported_property_missing":"上游未找到属性",
+                "reported_property_unreadable":"上游属性不可读","reported_timeout":"上游超时",
+                "reported_permission_denied":"上游权限不足","reported_authorization_error":"上游授权异常",
+                "reported_service_unavailable":"上游服务不可用","reported_device_state_restriction":"上游状态限制",
+                "unclassified":"原因未分类"}
+        reasons=report["provider_failure_reason_totals"]
+        lines.append("  🧭 上游错误原因（属性次数，非设备状态确认）：")
+        lines.extend("     "+labels[key]+" "+safe(reasons[key]) for key in labels if key in reasons)
     if report["next_offset"] is not None:
         lines.append("➡️ 下一页 --offset "+safe(report["next_offset"]))
     lines.append("🔒 仅只读核验；未发送家电命令，未验证物理功能。")

@@ -204,6 +204,97 @@ class CommunityTests(unittest.TestCase):
         self.assertEqual(r["read_diagnostics"]["counts"]["provider_property_read_error"],1)
         self.assertNotIn("private token",json.dumps(r))
 
+    def test_provider_failure_categories_exact_shape_and_no_private_names(self):
+        from community_backend import classify_provider_failure
+        label="Private switch room"
+        cases=[
+            (-704042011,"reported_device_offline"),
+            (-704030013,"reported_property_unreadable"),
+            (-704053036,"reported_timeout"),
+            (-704010000,"reported_authorization_error"),
+            (-10007,"reported_device_offline_or_missing"),
+            (-704040003,"reported_property_missing"),
+            (-987654321,"unclassified"),
+        ]
+        for code,reason in cases:
+            msg=f"<读取失败: 获取设备 '{label}' 的属性 'on-2' 时失败, code: {code}, message: PRIVATE>"
+            self.assertEqual(classify_provider_failure(msg,label,"on-2"),reason)
+            self.assertEqual(classify_provider_failure(msg,label,"on-3"),"unclassified")
+            self.assertEqual(classify_provider_failure(msg,"wrong label","on-2"),"unclassified")
+        for arbitrary in ("private code: -704042011", "<读取失败: secret code: -704042011>",
+                          "<读取失败: code: -704042011, message: x\nprivate>",
+                          "<读取失败: code: -704042011, message: x><payload>",
+                          "<读取失败: code: -704042011, message: "+"X"*512+">"):
+            self.assertEqual(classify_provider_failure(arbitrary,label,"on-2"),"unclassified")
+        self.assertEqual(classify_provider_failure("<读取失败: code: -10005, message: PRIVATE>",label,"on-2"),"reported_permission_denied")
+
+    def test_multichannel_provider_reports_not_physical_state(self):
+        row=dict(LIGHT,name="Private apartment",spec_type="urn:miot-spec-v2:device:switch:0000A003:yoohoo-bln32:1:0000C809")
+        props=[{"name":f"on-{sid}","type":"bool","rw":"rw","method":{"siid":sid,"piid":1}} for sid in (2,3)]
+        pub=[{"service":"switch","property":"on","siid":sid,"piid":1,"format":"bool"} for sid in (2,3)]
+        flat={"spec_type":row["spec_type"],"properties":props}
+        reply={"on-2":"<读取失败: 获取设备 'Private apartment' 的属性 'on-2' 时失败, code: -704030013, message: PRIVATE>",
+               "on-3":"<读取失败: code: -704042011, message: PRIVATE TOKEN>","other":"<读取失败: code: -10006, message: unrelated>"}
+        p=self.provider([[row],flat,reply])
+        with patch("community_backend.public_spec_metadata",return_value=pub):
+            result=p.read(candidate_rows([row],HOME)[0])
+        self.assertEqual(result["state"],"unknown")
+        self.assertEqual(result["attributes"],{"switch_channel_states":{"2:1":None,"3:1":None}})
+        self.assertEqual(result["read_diagnostics"]["counts"]["provider_channel_read_error"],2)
+        self.assertEqual(result["read_diagnostics"]["provider_failure_reasons"],{"reported_property_unreadable":1,"reported_device_offline":1})
+        self.assertEqual(p.call.call_count,3)
+        self.assertNotIn("PRIVATE",json.dumps(result))
+        self.assertNotIn("Private apartment",json.dumps(result))
+
+    def test_gateway_only_indicator_and_illumination_observations(self):
+        for sid,pid,fmt,key,service,field,val,bounds,unit,codes in [
+            (6,6,"uint8","on","indicator-light","gateway_indicator_code",1,None,None,[0,1]),
+            (8,1,"uint32","illumination","illumination-sensor","illumination_lux",123,[0,100000,1],"lux",None),
+        ]:
+            row=dict(LIGHT,spec_type="urn:miot-spec-v2:device:gateway:0000A019:public:1")
+            actual=[{"value":v} for v in codes] if codes else None
+            prop={"name":key,"type":"uint","rw":"r","method":{"siid":sid,"piid":pid},"value-list":actual,"range":bounds}
+            pub={"service":service,"property":key,"siid":sid,"piid":pid,"format":fmt,"values":actual,"range":bounds,"unit":unit}
+            unapproved=[dict(prop,name=name,method={"siid":20+i,"piid":1}) for i,name in enumerate(
+                ("ppp-encrypted-password","wifi-ssid","alarm","firmware-revision","brightness"))]
+            p=self.provider([[row],{"spec_type":row["spec_type"],"properties":[prop,*unapproved]},{key:val,"alarm":"secret"}])
+            d=candidate_rows([row],HOME)[0]
+            self.assertEqual(d["kind"],"sensor")
+            self.assertEqual(d["allowed_ops"],[])
+            with patch("community_backend.public_spec_metadata",return_value=[pub]):
+                state=p.read(d)
+            self.assertEqual(state["attributes"],{field:val})
+            self.assertEqual(state["state"],"measurement")
+            p.call.assert_called_with("get_device_properties",{"did":row["did"],"prop_names":[key]})
+            with self.assertRaises(BridgeError):p.set(d,"power",True)
+            # Same alias bound to a normal light is not gateway indicator data.
+            p=self.provider([[row],{"spec_type":row["spec_type"],"properties":[prop,*unapproved]}])
+            with patch("community_backend.public_spec_metadata",return_value=[dict(pub,service="light")]):
+                result=p.read(d)
+            self.assertEqual(result["state"],"unknown")
+            self.assertEqual(p.call.call_count,2)
+        router=dict(LIGHT,spec_type="urn:miot-spec-v2:device:router:0000A036:public:1")
+        self.assertEqual(candidate_rows([router],HOME),[])
+
+    def test_gateway_exact_mgl03_vendor_collision_never_read(self):
+        urn="urn:miot-spec-v2:device:gateway:0000A019:lumi-mgl03:1"
+        row=dict(LIGHT,spec_type=urn)
+        vals=[{"value":0},{"value":1}]
+        on={"name":"on","type":"uint","rw":"rw","method":{"siid":6,"piid":6},"value-list":vals}
+        vendor={"name":"on-off","type":"uint","rw":"rw","method":{"siid":7,"piid":1}}
+        pub={"service":"indicator-light","property":"on","siid":6,"piid":6,"format":"uint8","values":vals}
+        p=self.provider([[row],{"spec_type":urn,"properties":[on,vendor]},{"on":1}])
+        with patch("community_backend.public_spec_metadata",return_value=[pub]):
+            result=p.read(candidate_rows([row],HOME)[0])
+        self.assertEqual(result["attributes"],{"gateway_indicator_code":1})
+        p.call.assert_called_with("get_device_properties",{"did":row["did"],"prop_names":["on"]})
+        for invalid in (dict(vendor,method={"siid":6,"piid":6}),dict(vendor,name="on-7"),
+                        dict(vendor,name="duplicated-other",method={"siid":6,"piid":6})):
+            p=self.provider([[row],{"spec_type":urn,"properties":[on,invalid]}])
+            with patch("community_backend.public_spec_metadata",return_value=[pub]):
+                self.assertEqual(p.read(candidate_rows([row],HOME)[0])["state"],"unknown")
+            self.assertEqual(p.call.call_count,2)
+
     def test_switch_multichannel_ambiguity_not_guessed(self):
         row=dict(LIGHT,spec_type="urn:miot-spec-v2:device:switch:0000A001:test:1")
         prop=SPEC["properties"][0]

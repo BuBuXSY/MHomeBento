@@ -239,3 +239,11 @@ python3 mhome.py --token-file /private/read.token --json audit --batch --limit 5
 `--progress` emits anonymous completed/total and status counts on stderr after each existing bounded chunk; stdout is still the same structured report with additive `read_diagnostic_totals` aggregated for the current page. No additional provider calls, parallel session sharing, state caching, retries, or public endpoint. Unsupported categories must be owner-reviewed and newly enrolled using a new private preview/config; existing installations are not changed. Repeated cloud polling remains disabled until a safe supported event interface is verified; [local status watch](STATUS_WATCH.md) remains opt-in for existing supported routes.
 
 中文：新增晾衣机、宠物饮水机、饮水机为实验性只读候选，先确认公开规格，再在已授权家庭内重新选择登记。所有状态码保留原始值，不猜用途，不开启控制。进度与汇总只统计回执，不回传上游原始报错、账号/设备身份或认证数据。验收值 `--values` 仅在本地查看，分享前脱敏。实际设备是否支持与米家 App 对照仍需现场验证。
+
+### 网关只读观测与上游错误原因细分 / Gateway observations and bounded provider failure reasons
+
+独立社区目录新增 `gateway` 为只读 sensor 候选。仅允许完整公开规格 URN、唯一 SIID/PIID、可读类型和枚举／单位范围完全匹配的 `indicator-light/on`（原始指示灯码 `gateway_indicator_code`，绝不当作网关电源）及 `illumination-sensor/illumination`（`illumination_lux`）。对于公开 MGL03 v1 规格，厂商独立的 accidental-deletion/on-off 是另一属性，永不读取。普通灯、报警器、子设备清单、路由器、网络配置、密码、序列号和所有网关动作不因此开放。候选仍需设备回执与 App 对照，未知不等于关闭。
+
+`audit --json` 保留既有 `provider_channel_read_error` / `provider_property_read_error` 次数，并附加 `provider_failure_reasons`（每台设备）及 `provider_failure_reason_totals`（本页汇总）用于定位真实错误原因。仅对固定 mijiaAPI 5.0.0 的已确认错误封装及有限公开错误码归类；例如上游报告属性不可读、设备离线/不存在、权限不足、超时。不能核实的代码或格式归为 `unclassified`。这些是属性失败次数，不是额外失败数、设备数或物理状态证据，不能凭此推断 15 台多路开关的故障原因。分类不会新增上游请求、重试、并发或泄露私有错误文本、账号信息、原始设备名/IP/DID/令牌。仅将所选家庭当前回执与米家 App 对照后再决定问题来源。来源：[小米 IoT 控制应用 API 错误码](https://iot.mi.com/new/doc/accesses/direct-access/other-platform-access/control-api)、[独立上游 mijiaAPI 5.0.0](https://pypi.org/project/mijiaAPI/5.0.0/)。
+
+The gateway sensor-only contract admits verified indicator codes and illumination, not device power, alarm, network settings, child inventory, or actions. Router remains unsupported. New finite failure-reason counts report what the provider claimed, not root cause; unrecognized envelopes/codes are unclassified. No extra calls or retries, and no raw provider payloads are disclosed. Compare owner-observed Mi Home app readings before attributing faults.

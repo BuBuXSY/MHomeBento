@@ -75,6 +75,20 @@ python3 mhome.py --token-file /private/read.token --json audit --batch --limit 5
 
 Progress goes to stderr; stdout remains JSON. `read_diagnostic_totals` aggregates missing/null/failed/invalid typed receipts without raw error strings. No additional network request is needed. See [community diagnostics](COMMUNITY_CLOUD.md).
 
+## 🧭 Five tracks toward Mi Home app functionality
+
+The goal is broad daily terminal/MCP utility for authorized appliances. Inventory, reported observations, operation permission, and physical acceptance are separate evidence.
+
+| Track | Implementation and next step |
+|:--|:--|
+| 🔍 Compatibility and diagnostics | Read-only gateway indicator/illuminance candidates, exact specifications and anonymized provider failure categories; continue model-specific verification |
+| 📊 [Model/property capability matrix](CAPABILITY_MATRIX.md) | Offline counts for reported, unsampled, candidate, detected and currently permitted capabilities without device identifiers |
+| 🎛️ [Low-risk control acceptance](CONTROL_ACCEPTANCE.md) | Local preview, one owner-confirmed ordinary light/fan power action, fresh readback and owner App/physical comparison; no community cloud writes |
+| 📜 [Local event history](EVENT_HISTORY.md) / [Scene editing](SCENE_PREVIEW.md) | Bounded foreground watcher review, private anonymized archive/emoji summary and offline fixed light/fan scene add/replace/remove proposals; no cloud pushes or execution |
+| 🧩 [Official capability roadmap](OFFICIAL_CAPABILITIES.md) | Evidence, gaps and acceptance gates for pairing, sharing, firmware, scenes, consumables and product-specific features |
+
+Offline matrix, scene-edit preview and history tools add no MCP calls. The control pilot requires the owner physically present for the specific authorized appliance and action; demo is not real-world control acceptance. A general authorized independent household API remains unconfirmed, so pairing, sharing, firmware updates and vendor-specific extensions stay in the official app.
+
 ## 🎯 Road to 1.0
 
 Version **0.11.0** is a pilot. Focus on exact model diagnostics for unknown/unavailable devices, app-state parity, measured latency, recovery, low-risk control acceptance and real cross-platform deployments. CI and simulated MCP tests do not establish physical appliance compatibility.
