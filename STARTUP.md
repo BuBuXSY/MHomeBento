@@ -52,6 +52,8 @@ CFG="/absolute/private/home-a/config.json"
 
 Linux 为 `local.mhomebento.home-a.service`，Windows 为 `local.mhomebento.home-a.xml`。请使用预览实际建议的文件名；输出必须在已有的私有配置目录中且不存在，写入后仍为私有文件（POSIX 0600 或 NTFS 私有 ACL）。不保存 token 值、账户密码或设备 ID；模板含本机绝对路径、配置文件哈希和（Windows）当前 SID，仅在用户自己设备上保留，不上传 GitHub。生成时检查配置和凭据文件元数据、社区 MCP 本地依赖，不读取凭据内容、不启动上游、不做云查询。Windows 只支持可核实的当前普通本地/域账号 SID，拒绝 SYSTEM/服务账号或无法核实的其他 SID 类型。
 
+**端口迁移容易踩坑：** 如果私有配置的 `allowed_hosts` 只包含 `127.0.0.1:9271`（或同端口 localhost），就不能直接以 9272 启动。同样检查批准的 `allowed_origins`。先用正确的旧端口；如果确实要切换端口，由所有者核对并备份该家庭配置，只修改需要迁移的精确 loopback Host/Origin，然后重新审核、生成模板。不要为通过检查添加 `*`、跨家庭端口、其他域名或放宽已有配置。预览或受保护启动遇到端口不匹配时会直接拒绝，退出码 78，固定错误 `loopback_host_port_mismatch` 或 `loopback_origin_port_mismatch`；不会启动进程或自动改配置。只读私有配置的静态端口错误优先于 POSIX root 拒绝：plan/run/verify 均返回 78；端口正确但以 root 执行 plan/run 时仍返回 2（`native_startup_requires_ordinary_owner`），不检查凭据元数据、不启动服务。 / Binding mismatch takes precedence over POSIX root refusal for an otherwise valid private read-only config. Valid binding under root still refuses plan/run with exit 2 and the distinct owner-only category, before token/provider metadata or startup.
+
 模板启动时调用生成时记录的绝对 Python（保留 venv 的 Python 入口，而非解析成系统 Python），运行 `startup.py run`，重新检查私有配置、端口、只读边界、**配置文件 SHA-256** 及社区 MCP 本地依赖后才打开 127.0.0.1 监听。上游自行刷新 auth.json 内容不影响该配置哈希；不得自动扫码、替换凭据或恢复失效授权。读取凭据与后端的正常初始化仅发生于所有者实际运行网关时。任何 config.json 变化（哪怕改个房间名）都需重新审核和生成模板，避免旧模板无意引入新的配置或控制权限。启动脚本或 Python 被移走、授权失效、网络未连通、端口被占用，均可能无法启动或无法读取真实设备；不对外监听、不绕过鉴权，不自动启用其他协议。
 
 ## 2. Optional activation by owner / 所有者手动安装（单独选择）
@@ -104,7 +106,7 @@ systemctl --user enable --now "$LABEL.service"
 systemctl --user status "$LABEL.service"
 ```
 
-Restart=on-failure; RestartSec=15s；3 次/60 秒启动节流；NoNewPrivileges。MCP 环境错误（退出码 78）通过 RestartPreventExitStatus=78 停止无意义重启，修复后由所有者手动重启。没有启用 `loginctl enable-linger`，也不会申请 sudo，更不会创建系统级服务。停用 `systemctl --user disable --now "$LABEL.service"`。日志可用 `journalctl --user-unit "$LABEL.service"`。
+Restart=on-failure; RestartSec=15s；3 次/60 秒启动节流；NoNewPrivileges。MCP 环境或精确 Host/Origin 端口不匹配（退出码 78）通过 RestartPreventExitStatus=78 停止无意义重启，修复后由所有者手动重启。没有启用 `loginctl enable-linger`，也不会申请 sudo，更不会创建系统级服务。停用 `systemctl --user disable --now "$LABEL.service"`。日志可用 `journalctl --user-unit "$LABEL.service"`。
 
 ### Windows · Task Scheduler interactive logon
 
@@ -131,7 +133,25 @@ Start-ScheduledTask -TaskName $Label
 
 ## 3. Acceptance / 验证
 
-服务实际启动后，先验证无需凭据时拒绝访问（HTTP 401，POSIX curl 示例；Windows 使用 curl.exe 并将 /dev/null 改为 NUL），再使用**该家庭**只读令牌与同一端口测试：
+服务实际启动后，先执行**无令牌本地边界检查**，再使用**该家庭**只读令牌与同一端口测试：
+
+```bash
+"$GW_PY" startup.py verify --config "$CFG" --port 9271
+```
+
+Windows PowerShell 对应 `& $GwPy startup.py verify --config $Cfg --port 9271`。命令先重查私有配置、精确端口和本地 SDK，再仅连接固定的数字 loopback 地址（127.0.0.1）发送三次无 Authorization 的只读 MCP `tools/list` 探针；不读取令牌内容、不跟随重定向、不输出原始响应正文、不访问家电：
+
+| Test / 检查 | 预期响应 | 含义 |
+|---|---:|---|
+| `no_token`，正确 Host | 401 | 已到达 HTTP/MCP 鉴权入口，但不允许匿名访问 |
+| `foreign_host`，故意使用未允许 Host | 403 | Host 白名单仍生效 |
+| `foreign_origin`，故意使用未允许 Origin | 403 | Origin 白名单仍生效 |
+
+退出码 0 表示三个 HTTP 边界均通过；1 表示网络/HTTP 状态不符合预期，2 表示本地配置无效，78 表示 SDK 或精确端口配置需要修正。401 单独也可以由其他监听器返回，所以报告明确 `gateway_identity_verified:false`、`service_autostart_verified:false`，必须再做同户只读 token 的 MCP 鉴权/版本/模式验证。
+
+若正确 Host 的无令牌请求出现 **403**，检查先前网关是否在旧端口、配置允许的端口与启动端口是否一致，以及是否连错服务；不要先要求重新扫码。此时请求尚未进入 provider 或米家授权校验；不能通过 403 证明米家账号失效。不要自动重写白名单来掩盖错误。
+
+如仅需要单独验证 401，可用 POSIX curl（Windows 使用 curl.exe 并将 /dev/null 改为 NUL）：
 
 ```bash
 curl -sS -o /dev/null -w '%{http_code}\n' \
@@ -149,7 +169,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' \
 
 `connection: verified` / `advertised_write_tools: []` / `gateway.mode: read_only` 表示网关鉴权/MCP 协议通过，不证明所有家电均可读取。需要真正的米家授权和设备回执，使用 [COMMUNITY_CLOUD.md](COMMUNITY_CLOUD.md) 中的只读 audit。若要在 Tailscale 内远程读取，仍按此前验证的同端口 SSH 转发或单独由所有者设计 HTTPS 路径；本工具不启动 Tailscale、不更改网络、不添加远程 Host/Origin，也不承诺 NAS/手机/所有客户端开机前都可访问。
 
-Cloud test coverage: plist/XML serializations parsed, generated systemd user-unit syntax checked in an isolated runtime directory, guarded demo loopback MCP tested with read-only and rejected control credentials, including a second launch with unchanged token/config on POSIX; native launchd/task registration, real machine reboot, Tailscale and actual appliances were **not** activated. 用户先测试单户和双户实际登录后启动，再考虑 unattended 部署。
+Cloud test coverage: plist/XML serializations parsed, generated systemd user-unit syntax checked in an isolated runtime directory, guarded demo loopback MCP tested with read-only and rejected control credentials, including unauthenticated 401/403/403 probes, wrong-port refusal, and a second launch with unchanged token/config on POSIX; native launchd/task registration, real machine reboot, Tailscale and actual appliances were **not** activated. 用户先测试单户和双户实际登录后启动，再考虑 unattended 部署。
 
 
 ### 安全重启 / Safe restart
@@ -160,8 +180,8 @@ Cloud test coverage: plist/XML serializations parsed, generated systemd user-uni
 ### VM reboot / 两家庭登录恢复验收清单
 
 - 在旧网关仍运行时只预览、核对两个家庭各自的配置目录、端口和实例名；不能把一个家庭的令牌或授权目录用在另一个家庭。若已有旧模板使用了错误 Python，审核后停用、备份并以同一配置重新生成；不覆盖未知服务。
-- 分家注册后，先验证每户 no-token 请求返回 HTTP 401，再用同户 `read.token` 做上面的 `check`。确认只读工具列表，没有控制权限。不要在命令行中打印令牌内容，也不要上传原始设备日志。
+- 分家注册后，先 `startup.py verify` 验证每户 401/403/403 边界，再用同户 `read.token` 做上面的 `check`。确认只读工具列表，没有控制权限。不要在命令行中打印令牌内容，也不要上传原始设备日志。
 - 所有者择时测试单一实例正常停止／重新启动，再次通过该验收。Linux 用 `systemctl --user restart "$LABEL.service"`，macOS 用 `launchctl kickstart -k "gui/$(id -u)/$LABEL"`（确认指定实例准确），Windows 用当前用户 Task Scheduler 中该任务的停止/启动；不影响其他服务。服务仍在线或端口归属不明时不要强行接管。
 - 仅由所有者择时重启 VM 后，**按平台登录同一用户**，核查两个实例是否自动恢复。如果 Linux 未开启 linger、macOS 无 GUI 登录、Windows 无交互登录，则不能保证无人登录时的自启。这不是需要解除权限限制或开放网络的理由。
 - 再从两个家庭各执行最多一次只读设备探针，例如 `"$GW_PY" mhome.py --url http://127.0.0.1:9271/mcp --token-file "$(dirname "$CFG")/read.token" --json audit --limit 1`（各自替换端口与路径）。只记录匿名成功/失败类别；专用网关启不来先查环境错误；已经启动但读取失败仍须区分 provider、授权、离线；不能仅凭错误申请重新扫码。
-- Restart acceptance is evidence-driven: confirm both ports, authentication, read-only tool list and one bounded read per home after owner login; no write or all-device sweep is required. Linux dependency-refusal exit 78 stops service-manager retries; macOS may retry failures with throttle and Windows retries are bounded. Manually stop the affected instance if correcting its dependencies, and start it again only after a preview with the corrected interpreter. Generated templates never enable linger, privileged boot services, unattended logon, or network exposure. VM boot recovery is not claimed without a real owner-operated reboot check.
+- Restart acceptance is evidence-driven: confirm both ports, authentication, read-only tool list and one bounded read per home after owner login; no write or all-device sweep is required. Linux dependency or connector-port configuration refusal (exit 78) stops service-manager retries; macOS may retry failures with throttle and Windows retries are bounded. Manually stop the affected instance if correcting its dependencies, and start it again only after a preview with the corrected interpreter. Generated templates never enable linger, privileged boot services, unattended logon, or network exposure. VM boot recovery is not claimed without a real owner-operated reboot check.

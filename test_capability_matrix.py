@@ -309,6 +309,153 @@ class MatrixTests(unittest.TestCase):
         self.assertEqual(props["contact_state_code"]["reported_typed_observation"],1)
         self.assertNotIn("12.5",json.dumps(out))
 
+class ComparisonTests(unittest.TestCase):
+    def private_config(self,*ids):
+        cfg=config(*ids)
+        cfg["community_home_id"]="SECRET_HOME_INTERNAL"
+        for i,d in enumerate(cfg["devices"]):
+            d["community_did"]="SECRET_DID_"+d["id"]
+            d["allowed_ops"]=[]
+        return cfg
+
+    def channel_row(self,ident,outcome):
+        if outcome=="offline":
+            row=record(ident,status="unavailable",values=False)
+            row["read_reason"]="directory_reported_offline"
+            return row
+        if outcome=="whole_timeout":
+            row=record(ident,status="unavailable",values=False)
+            row.update(read_reason="unavailable_or_query_failed",read_failure_category="provider_timeout")
+            return row
+        if outcome=="unverified":
+            row=record(ident,status="unknown",values=False)
+            row["read_reason"]="no_verified_property"
+            return row
+        good=outcome=="valid"
+        row=record(ident,status="reported" if good else "unknown",
+                   channels={"2:1":True if good else None,"3:1":False})
+        row["read_reason"]="reported" if good else "no_valid_value"
+        row["read_diagnostic_counts"]={"valid_channel_value":2 if good else 1}
+        a={"status":"valid_channel_value"}
+        if not good:
+            row["read_diagnostic_counts"]["provider_channel_read_error"]=1
+            row["provider_failure_reasons"]={"reported_timeout":1}
+            a={"status":"provider_channel_read_error","provider_reason":"reported_timeout"}
+        row["field_diagnostics"]={"switch_channel:2:1":a,"switch_channel:3:1":{"status":"valid_channel_value"}}
+        return row
+
+    def test_cohort_deltas_default_never_claim_same_device(self):
+        previous=page([self.channel_row("previous-private-id","timeout"),self.channel_row("another-private-id","offline")])
+        current=page([self.channel_row("unrelated-private-id","timeout"),self.channel_row("yet-another-id","valid")])
+        cfg_a=self.private_config("previous-private-id","another-private-id")
+        cfg_b=self.private_config("unrelated-private-id","yet-another-id")
+        # Same public model/version/field, completely different private IDs.
+        with patch("community_backend.MijiaProvider",side_effect=AssertionError("provider call forbidden")), \
+             patch("community_backend.public_spec_metadata",side_effect=AssertionError("network call forbidden")):
+            out=c.compare([previous],[current],cfg_a,cfg_b)
+        self.assertTrue(out["both_complete_for_enrolled_scope"])
+        self.assertEqual(out["comparison_basis"],"cohort_counts_only_no_same_device_correspondence")
+        self.assertIsNone(out["exact_sampled_comparison"])
+        self.assertEqual(out["status_count_delta"],{"query_failed":0,"reported":1,"unavailable":-1,"unknown":0})
+        cohort=out["cohorts"][0]
+        self.assertEqual(cohort["model"],MODEL)
+        self.assertEqual(cohort["spec_version"],1)
+        self.assertEqual(cohort["timeout_classification"],"timeouts_observed_in_both_snapshots")
+        self.assertEqual(cohort["timeout_fields"]["switch_channel:2:1"]["current"]["timeout_receipts"],1)
+        self.assertEqual(cohort["current_follow_up"]["unknown_rows"],1)
+        serialized=json.dumps(out)
+        for raw in ("previous-private-id","another-private-id","unrelated-private-id","yet-another-id","SECRET_HOME_INTERNAL","SECRET_DID_","PRIVATE_VALUE","PRIVATE_ROOM","SECRET_AUTH_DIR",SPEC):
+            self.assertNotIn(raw,serialized)
+
+    def test_exact_sampled_transitions_are_separate_from_cohort_counts(self):
+        ids=("persistent","now_valid","not_resampled","offline_recovers","whole_timeout")
+        previous=page([self.channel_row(ident,outcome) for ident,outcome in zip(ids,("timeout","timeout","timeout","offline","whole_timeout"))])
+        current=page([self.channel_row(ident,outcome) for ident,outcome in zip(ids,("timeout","valid","unverified","valid","valid"))])
+        cfg=self.private_config(*ids)
+        out=c.compare([previous],[current],cfg,cfg,match_same_enrollment=True)
+        exact=out["exact_sampled_comparison"]
+        self.assertEqual(exact["matched_sampled_rows"],5)
+        self.assertEqual(exact["reported_after_unknown_rows"],1)
+        self.assertEqual(exact["reported_after_unavailable_rows"],2)
+        self.assertEqual(exact["reported_after_explicit_directory_offline_rows"],1)
+        self.assertEqual(exact["whole_read_timeout_then_reported_rows"],1)
+        self.assertEqual(exact["timeout_field_transitions"]["switch_channel:2:1"],{
+            "timeout_in_both_exact_fields":1,
+            "timeout_then_valid_receipt":1,
+            "prior_timeout_field_not_resampled":1})
+        self.assertEqual(sum(exact["status_transitions"].values()),5)
+        self.assertEqual(exact["groups"][0]["matched_sampled_rows"],5)
+        self.assertEqual(exact["groups"][0]["spec_version"],1)
+        self.assertNotIn("SECRET_DID",json.dumps(out))
+        self.assertNotIn('"now_valid"',json.dumps(out))
+
+    def test_partial_changed_version_or_binding_never_becomes_recovered_match(self):
+        ids=("changed","steady","previous-only","current-only")
+        cfg_a=self.private_config(*ids);cfg_b=copy.deepcopy(cfg_a)
+        cfg_b["devices"][0]["spec_type"]=SPEC.replace(":1:",":2:")
+        cfg_b["devices"][1]["community_did"]="SECRET_NEW_DID"
+        # Independent partial pages, exact same layout cannot imply same device.
+        previous=page([self.channel_row("changed","timeout"),self.channel_row("steady","offline"),
+                       self.channel_row("previous-only","timeout")],offset=0,total=4,limit=3)
+        current=page([self.channel_row("changed","valid"),self.channel_row("steady","valid"),
+                      self.channel_row("current-only","unverified")],offset=0,total=4,limit=3)
+        out=c.compare([previous],[current],cfg_a,cfg_b,match_same_enrollment=True)
+        exact=out["exact_sampled_comparison"]
+        self.assertFalse(out["both_complete_for_enrolled_scope"])
+        self.assertEqual(exact["matched_sampled_rows"],0)
+        self.assertEqual(exact["common_id_changed_or_unverifiable_binding_rows"],2)
+        self.assertEqual(exact["previous_only_sampled_rows"],1)
+        self.assertEqual(exact["current_only_sampled_rows"],1)
+        self.assertEqual(exact["reported_after_explicit_directory_offline_rows"],0)
+        self.assertEqual(exact["timeout_field_transitions"],{})
+        self.assertEqual({g["spec_version"] for g in out["cohorts"]},{1,2})
+        version2=next(g for g in out["cohorts"] if g["spec_version"]==2)
+        self.assertIsNone(version2["previous"])
+        self.assertIsNone(version2["status_count_delta"])
+        # Gateway version changes are flagged even when same public cohort.
+        current["version"]="0.11.1"
+        out=c.compare([previous],[current],cfg_a,cfg_b)
+        self.assertTrue(out["gateway_version_changed"])
+
+    def test_matching_requires_both_explicit_identity_configs_and_unique_dids(self):
+        p=page([self.channel_row("a","timeout"),self.channel_row("b","valid")])
+        cfg=self.private_config("a","b")
+        for edit in (lambda x:x.update(community_home_id="different-home"),
+                     lambda x:x["devices"][1].update(community_did=x["devices"][0]["community_did"]),
+                     lambda x:x["devices"][0].update(allowed_ops=["power"]),
+                     lambda x:x["devices"].append(dict(x["devices"][0],id="extra",community_did="different"))):
+            other=copy.deepcopy(cfg);edit(other)
+            with self.assertRaises(c.MatrixError):c.compare([p],[p],cfg,other,match_same_enrollment=True)
+        with self.assertRaises(c.MatrixError):c.compare([p],[p],match_same_enrollment=True)
+        with self.assertRaises(c.MatrixError):c.compare([p],[p],cfg,None)
+        # A model/spec mismatch alone cannot substantiate exact stable matching.
+        bad=copy.deepcopy(cfg);bad["devices"][0]["model"]="other.switch.model"
+        exact=c.compare([p],[p],bad,bad,match_same_enrollment=True)["exact_sampled_comparison"]
+        self.assertEqual(exact["matched_sampled_rows"],1)
+        self.assertEqual(exact["common_id_changed_or_unverifiable_binding_rows"],1)
+
+    def test_comparison_rejects_adversarial_rows_and_backend_mismatch(self):
+        p=page([self.channel_row("a","timeout")]);q=copy.deepcopy(p)
+        q["devices"][0]["field_diagnostics"]["switch_channel:2:1"]["provider_reason"]="PRIVATE_RAW"
+        with self.assertRaises(c.MatrixError):c.compare([p],[q])
+        q=copy.deepcopy(p);q["counts"]["reported"]=1
+        with self.assertRaises(c.MatrixError):c.compare([p],[q])
+        q=copy.deepcopy(p);q["control_commands_sent"]=1
+        with self.assertRaises(c.MatrixError):c.compare([p],[q])
+        demo=page([{"id":"a","kind":"switch","status":"reported","detected_operations":[],"currently_verified_operations":[]}],backend="demo")
+        with self.assertRaises(c.MatrixError):c.compare([p],[demo])
+
+    def test_exact_spec_version_groups_do_not_mix_channel_counts(self):
+        cfg=self.private_config("a","b")
+        cfg["devices"][1]["spec_type"]=SPEC.replace(":1:",":2:")
+        out=c.aggregate([page([self.channel_row("a","valid"),self.channel_row("b","timeout")])],cfg)
+        self.assertEqual(len(out["groups"]),2)
+        versions={g["spec_version"]:g for g in out["groups"]}
+        self.assertEqual(versions[1]["channel_receipt_counts"]["provider_error"],0)
+        self.assertEqual(versions[2]["channel_receipt_counts"]["provider_error"],1)
+        self.assertNotIn(SPEC,json.dumps(out))
+
+
 class MatrixCLITests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
@@ -341,6 +488,37 @@ class MatrixCLITests(unittest.TestCase):
         self.assertEqual(out["audited_devices"],len(json.loads(report.stdout)["devices"]))
         self.assertNotIn("living_room_light",result.stdout)
         self.assertNotIn((self.cfg_root/"read.token").read_text().strip(),result.stdout)
+        self.gateway.backend.set.assert_not_called()
+
+    def test_cli_snapshot_comparison_private_inputs_and_exit_codes(self):
+        # Existing private audit format, no live gateway dependency.
+        fixtures=ComparisonTests()
+        a=page([fixtures.channel_row("PRIVATE_COMPARE_ID","timeout")])
+        b=page([fixtures.channel_row("PRIVATE_COMPARE_ID","valid")])
+        cfg=fixtures.private_config("PRIVATE_COMPARE_ID")
+        obj=[("old-page.json",a),("new-page.json",b),("cfg.json",cfg)]
+        for name,data in obj:write_private_new(self.root/name,json.dumps(data))
+        old,new,conf=(self.root/name for name,_ in obj)
+        result=self.run_cli("--audit",new,"--previous-audit",old,
+                            "--community-config",conf,"--previous-community-config",conf,
+                            "--match-same-enrollment")
+        self.assertEqual(result.returncode,1,result.stderr)
+        out=json.loads(result.stdout)
+        self.assertEqual(out["exact_sampled_comparison"]["timeout_field_transitions"]["switch_channel:2:1"],{"timeout_then_valid_receipt":1})
+        self.assertNotIn("PRIVATE_COMPARE_ID",result.stdout+result.stderr)
+        self.assertNotIn("SECRET_DID_",result.stdout+result.stderr)
+        self.assertEqual(self.run_cli("--audit",new,"--previous-audit",new).returncode,2)
+        self.assertEqual(self.run_cli("--audit",new,"--match-same-enrollment").returncode,2)
+        self.assertEqual(self.run_cli("--audit",new,"--previous-audit",old,"--community-config",conf).returncode,2)
+        malformed=copy.deepcopy(a)
+        malformed["devices"][0]["field_diagnostics"]["switch_channel:2:1"]["provider_reason"]="PRIVATE_RAW_REASON"
+        bad=self.root/"bad-previous.json";write_private_new(bad,json.dumps(malformed))
+        refused=self.run_cli("--audit",new,"--previous-audit",bad)
+        self.assertEqual(refused.returncode,2)
+        self.assertNotIn("PRIVATE_RAW_REASON",refused.stdout+refused.stderr)
+        if os.name!="nt":
+            old.chmod(0o644)
+            self.assertEqual(self.run_cli("--audit",new,"--previous-audit",old).returncode,2)
         self.gateway.backend.set.assert_not_called()
 
     def test_cli_private_files_and_rejection_no_raw_error(self):

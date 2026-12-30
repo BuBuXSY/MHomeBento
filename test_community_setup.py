@@ -1,4 +1,6 @@
 import json
+import io
+from contextlib import redirect_stdout,redirect_stderr
 import os
 from pathlib import Path
 import tempfile
@@ -54,6 +56,157 @@ class SetupTests(unittest.TestCase):
             factory.return_value.coverage.return_value={"returned_rows":4}
             self.assertEqual(c.coverage(self.exe,self.state,"home-a",True)["returned_rows"],4)
             factory.return_value.coverage.assert_called_once_with()
+    def switch_compare_fixture(self,devices=None,writes=False):
+        from community_backend import candidate_rows
+        row={"home_id":"private-home","did":"private-switch","model":"yoohoo.switch.test",
+             "spec_type":"urn:miot-spec-v2:device:switch:0000A003:yoohoo-test:1",
+             "name":"PRIVATE ROOM","room":"PRIVATE ROOM","isOnline":True}
+        props=[{"name":f"on-{sid}","type":"bool","rw":"r","method":{"siid":sid,"piid":1}} for sid in (2,3)]
+        flat={"spec_type":row["spec_type"],"properties":props}
+        pub=[{"service":"switch","property":"on","siid":sid,"piid":1,"format":"bool"} for sid in (2,3)]
+        enrolled=candidate_rows([row],"private-home")[0]
+        private_directory(self.dest)
+        cfg=c.settings(self.exe,self.state,"private-home")
+        cfg.update(devices=[{k:v for k,v in enrolled.items() if k!="_online"}] if devices is None else devices,
+                   allow_writes=writes)
+        path=self.dest/"config.json"
+        write_private_new(path,json.dumps(cfg))
+        return path,enrolled["id"],row,flat,pub
+
+    def test_switch_compare_requires_explicit_consent_and_exact_readonly_enrollment(self):
+        path,ident,_,_,_=self.switch_compare_fixture()
+        with patch.object(c,"MijiaProvider") as factory,patch.object(c,"check_community_mcp_runtime") as preflight:
+            with self.assertRaises(BridgeError):c.switch_read_compare(path,ident,False)
+            with self.assertRaises(BridgeError):c.switch_read_compare(path,"unknown",True)
+            with self.assertRaises(BridgeError):c.switch_read_compare(path,"PRIVATE ROOM",True)
+            factory.assert_not_called();preflight.assert_not_called()
+            factory.return_value.compare_switch_reads.return_value={"comparison_complete":True}
+            self.assertEqual(c.switch_read_compare(path,ident,True),{"comparison_complete":True})
+            self.assertEqual(factory.return_value.compare_switch_reads.call_count,1)
+            self.assertEqual(factory.return_value.compare_switch_reads.call_args.args[0]["id"],ident)
+            preflight.assert_called_once_with()
+            factory.return_value.set.assert_not_called()
+        self.assertFalse((self.dest/"read.token").exists())
+
+    def test_switch_compare_refuses_duplicate_or_write_capable_enrollment_before_provider(self):
+        path,ident,_,_,_=self.switch_compare_fixture(writes=True)
+        with patch.object(c,"MijiaProvider") as factory:
+            with self.assertRaises(BridgeError):c.switch_read_compare(path,ident,True)
+            cfg=json.loads(path.read_text(encoding="utf-8"))
+            cfg["allow_writes"]=False
+            cfg["devices"].append(dict(cfg["devices"][0],id="second_local_id"))
+            path.write_text(json.dumps(cfg),encoding="utf-8")
+            with self.assertRaises(BridgeError):c.switch_read_compare(path,ident,True)
+            factory.assert_not_called()
+
+    @unittest.skipIf(os.name=="nt","POSIX private configuration mode")
+    def test_switch_compare_refuses_nonprivate_config_or_symlink(self):
+        path,ident,_,_,_=self.switch_compare_fixture()
+        with patch.object(c,"MijiaProvider") as factory:
+            path.chmod(0o644)
+            from private_files import PrivateFileError
+            with self.assertRaises(PrivateFileError):c.switch_read_compare(path,ident,True)
+            path.chmod(0o600)
+            alias=self.dest/"alias.json"
+            alias.symlink_to(path)
+            with self.assertRaises(BridgeError):c.switch_read_compare(alias,ident,True)
+            factory.assert_not_called()
+
+    def test_switch_compare_cli_failure_redacts_local_error(self):
+        path,ident,_,_,_=self.switch_compare_fixture()
+        argv=["switch-read-compare","--config",str(path),"--device-id",ident,"--confirm-owner-read"]
+        with patch.object(c,"switch_read_compare",side_effect=BridgeError("PRIVATE ERROR","provider_timeout")):
+            stdout=io.StringIO();stderr=io.StringIO()
+            with redirect_stdout(stdout),redirect_stderr(stderr):rc=c.main(argv)
+        self.assertEqual(rc,2)
+        self.assertEqual(stdout.getvalue(),"")
+        result=json.loads(stderr.getvalue())
+        self.assertEqual(result["failure_category"],"provider_timeout")
+        self.assertNotIn("PRIVATE ERROR",stderr.getvalue())
+        self.assertNotIn(ident,stderr.getvalue())
+
+    @unittest.skipIf(os.name=="nt","POSIX disposable executable fixture")
+    def test_switch_compare_cli_real_mcp_transport_synthetic_only(self):
+        import importlib.util
+        if importlib.util.find_spec("mcp") is None:self.skipTest("optional gateway SDK unavailable")
+        path,ident,row,flat,pub=self.switch_compare_fixture()
+        # Exact documented read-only tools through the actual MCP SDK. No
+        # credentials, real devices, public spec network or writes in fixture.
+        self.exe.write_text(r"""#!/usr/bin/env python3
+import json,sys
+from pathlib import Path
+if "--version" in sys.argv:
+ print("mijiaAPI 5.0.0")
+ sys.exit(0)
+row=DEVICE
+spec=FLAT
+def record(msg):
+ with Path("events.txt").open("a") as f:f.write(msg+"\n")
+record("start")
+tools={"list_devices":{"home_id":{}},"get_device_spec":{"spec_type":{}},"get_device_properties":{"did":{},"prop_names":{}}}
+for line in sys.stdin:
+ m=json.loads(line)
+ if "id" not in m:continue
+ method=m["method"]
+ if method=="initialize":
+  result={"protocolVersion":m["params"]["protocolVersion"],"capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"5.0.0"}}
+ elif method=="tools/list":
+  result={"tools":[{"name":name,"inputSchema":{"type":"object","properties":props}} for name,props in tools.items()]}
+ elif method=="tools/call":
+  name,args=m["params"]["name"],m["params"]["arguments"]
+  record(name+(":"+",".join(args["prop_names"]) if name=="get_device_properties" else ""))
+  if name=="list_devices" and args=={"home_id":row["home_id"]}:data=[row]
+  elif name=="get_device_spec" and args=={"spec_type":row["spec_type"]}:data=spec
+  elif name=="get_device_properties" and args.get("did")==row["did"]:
+   requested=args["prop_names"]
+   if requested==["on-2","on-3"]:
+    data={"on-2":"<读取失败: code: -10006, message: PRIVATE>","on-3":"<读取失败: unknown PRIVATE>"}
+   elif requested==["on-2"]:data={"on-2":False}
+   elif requested==["on-3"]:data={}
+   else:raise RuntimeError("Unexpected request")
+  else:raise RuntimeError("Unexpected request")
+  failed=Path("fail-compare").exists() and name=="get_device_properties"
+  result={"content":[{"type":"text","text":"PRIVATE ERROR" if failed else json.dumps(data)}],"isError":failed}
+ else:result={}
+ print(json.dumps({"jsonrpc":"2.0","id":m["id"],"result":result}),flush=True)
+""".replace("row=DEVICE","row="+repr(row)).replace("spec=FLAT","spec="+repr(flat)),encoding="utf-8")
+        self.exe.chmod(0o700)
+        stdout=io.StringIO();stderr=io.StringIO()
+        argv=["switch-read-compare","--config",str(path),"--device-id",ident,"--confirm-owner-read"]
+        before=path.read_bytes()
+        with patch("community_backend.public_spec_metadata",return_value=pub),redirect_stdout(stdout),redirect_stderr(stderr):
+            rc=c.main(argv)
+        self.assertEqual(rc,0,stderr.getvalue())
+        report=json.loads(stdout.getvalue())
+        self.assertTrue(report["comparison_complete"])
+        self.assertEqual(report["provider_property_requests"],{"grouped":1,"individual":2})
+        self.assertEqual(report["arms"]["grouped"]["provider_failure_reasons"],{"reported_timeout":1,"unclassified":1})
+        self.assertEqual(report["comparison"]["individual_only_valid"],1)
+        self.assertEqual((self.state/"events.txt").read_text().splitlines(),[
+            "start","list_devices","get_device_spec","get_device_properties:on-2,on-3",
+            "list_devices","get_device_spec","get_device_properties:on-2",
+            "list_devices","get_device_spec","get_device_properties:on-3"])
+        self.assertEqual(path.read_bytes(),before)
+        self.assertEqual((self.state/"auth.json").read_text(),"disposable test fixture\n")
+        self.assertNotIn("private-switch",stdout.getvalue())
+        self.assertNotIn("PRIVATE",stdout.getvalue())
+        self.assertNotIn(ident,stdout.getvalue())
+        self.assertFalse((self.dest/"read.token").exists())
+        # Whole tool error is not a channel error envelope: stop the
+        # explicitly triggered diagnostic rather than issuing singleton calls.
+        (self.state/"events.txt").unlink()
+        (self.state/"fail-compare").touch()
+        stdout=io.StringIO();stderr=io.StringIO()
+        with patch("community_backend.public_spec_metadata",return_value=pub),redirect_stdout(stdout),redirect_stderr(stderr):
+            rc=c.main(argv)
+        self.assertEqual(rc,2)
+        self.assertEqual(stdout.getvalue(),"")
+        self.assertEqual(json.loads(stderr.getvalue())["failure_category"],"provider_read_failed")
+        self.assertNotIn("PRIVATE ERROR",stderr.getvalue())
+        self.assertEqual((self.state/"events.txt").read_text().splitlines(),[
+            "start","list_devices","get_device_spec","get_device_properties:on-2,on-3"])
+        self.assertEqual(path.read_bytes(),before)
+
     def wizard_fixture(self, factory, refreshed=None):
         home=MagicMock()
         home.owner_homes.return_value=[{"id":"home-a","name":"Home A"},{"id":"home-b","name":"Home B"}]

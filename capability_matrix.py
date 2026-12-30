@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline, aggregate-only capability evidence matrix from private MHomeBento audit pages."""
+"""Offline, aggregate-only capability evidence matrix and snapshot comparison from private MHomeBento audit pages."""
 import argparse
 from collections import Counter, defaultdict
 import json
@@ -8,7 +8,8 @@ import re
 from pathlib import Path
 import sys
 
-from community_backend import APPLIANCE_RULES, APPLIANCE_FIELDS, CATEGORIES, ENUM_FIELDS, METRICS, PROPS
+from community_backend import APPLIANCE_RULES, APPLIANCE_FIELDS, CATEGORIES, ENUM_FIELDS, METRICS, PROPS, HOME
+from cloud_bridge import DID
 try:
     from community_backend import PROVIDER_FAILURE_REASONS
 except ImportError:  # older gateway builds did not publish secondary failure reasons
@@ -28,7 +29,7 @@ SCOPES = {"simulation", "xiaomi_home_only", "experimental_mi_home"}
 FIELD_NAMES = frozenset(METRICS.values()) | frozenset(ENUM_FIELDS.values()) | APPLIANCE_FIELDS | {"muted", "power_state"}
 CHANNEL = re.compile(r"[1-9][0-9]{0,4}:[1-9][0-9]{0,4}")
 PUBLIC_MODEL = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}(?:\.[A-Za-z0-9_-]{1,32}){2,4}")
-PUBLIC_SPEC = re.compile(r"urn:miot-spec-v2:device:([a-z0-9-]+):[A-Fa-f0-9]{8}:([a-z0-9_-]{1,67}):[0-9]{1,5}(?::[A-Fa-f0-9]{8})?")
+PUBLIC_SPEC = re.compile(r"urn:miot-spec-v2:device:([a-z0-9-]+):[A-Fa-f0-9]{8}:([a-z0-9_-]{1,67}):([0-9]{1,5})(?::[A-Fa-f0-9]{8})?")
 APPLIANCE_BOOLEAN_FIELDS = frozenset(rule[2] for rules in APPLIANCE_RULES.values() for rule in rules.values() if rule[1] in {"bool", "boolean"})
 APPLIANCE_ENUM_FIELDS = frozenset(rule[2] for rules in APPLIANCE_RULES.values() for rule in rules.values() if rule[1] == "enum")
 VERSION_LABEL = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}")
@@ -85,11 +86,13 @@ def public_groups(config):
         require(isinstance(category, str) and CATEGORIES.get(category) == kind)
         valid_label = (isinstance(model, str) and PUBLIC_MODEL.fullmatch(model)
                        and isinstance(urn, str) and PUBLIC_SPEC.fullmatch(urn))
+        spec_version=None
         if valid_label:
-            spec_category, maker_model = PUBLIC_SPEC.fullmatch(urn).groups()
+            spec_category, maker_model, version = PUBLIC_SPEC.fullmatch(urn).groups()
             parts = model.split(".")
             valid_label = spec_category == category and maker_model.casefold() == (parts[0]+"-"+parts[-1]).casefold()
-        groups[ident] = (kind, category, model if valid_label else None)
+            if valid_label:spec_version=int(version)
+        groups[ident] = (kind, category, model if valid_label else None, spec_version)
     return groups
 
 def valid_operation_list(obj, kind):
@@ -329,7 +332,7 @@ def aggregate(pages, config=None, coverage=None):
                 require(ident in configured and configured[ident][0] == kind)
                 group = configured[ident]
             else:
-                group = (kind,None,None)
+                group = (kind,None,None,None)
             rows_by_group[group].append((status,detected,permitted,obs,diag,reasons,fields,read_reason,failure_category))
         if "provider_failure_reason_totals" in page:
             declared = page["provider_failure_reason_totals"]
@@ -350,7 +353,7 @@ def aggregate(pages, config=None, coverage=None):
     all_counts = Counter()
     all_reasons = Counter();all_diagnostics=Counter();all_read_reasons=Counter();all_read_failures=Counter()
     all_field_reasons=defaultdict(Counter)
-    for (kind,category,model), members in sorted(rows_by_group.items(),key=lambda x: tuple(k or "" for k in x[0])):
+    for (kind,category,model,spec_version), members in sorted(rows_by_group.items(),key=lambda x: tuple(str(k) if k is not None else "" for k in x[0])):
         count = len(members)
         statuses = Counter(r[0] for r in members)
         all_counts.update(statuses)
@@ -405,7 +408,7 @@ def aggregate(pages, config=None, coverage=None):
                    "physically_verified":0}
                for op in sorted(OPS.get(kind,()))}
         all_reasons.update(diagnosed_reasons);all_diagnostics.update(diagnosed);all_read_reasons.update(read_reasons);all_read_failures.update(read_failures)
-        groups.append({"kind":kind,"category":category,"model":model,
+        groups.append({"kind":kind,"category":category,"model":model,"spec_version":spec_version,
                        "model_source":"owner_selected_configuration_unverified_binding" if model else "not_available",
                        "audited_devices":count,"status_counts":{k:statuses[k] for k in STATUS},
                        "properties":props,"operations":ops,
@@ -443,22 +446,264 @@ def aggregate(pages, config=None, coverage=None):
                    "Use one household/credential and one sweep; page timestamps/identity consistency are not independently attested. "
                    "A missing observation is not proof of unsupported property. A read token cannot prove write permission or physical control."}
 
+# Comparison deliberately consumes the original locally validated audit pages,
+# not arbitrary pre-aggregated JSON or inferred identity from cohort names.
+GROUP_KEYS=("kind","category","model","spec_version")
+VALID_RECEIPTS=frozenset({"valid_channel_value","valid_property_value"})
+FAILED_TIMEOUT="reported_timeout"
+
+def group_key(group):
+    return tuple(group[k] for k in GROUP_KEYS)
+
+def sorted_keys(keys):
+    return sorted(keys,key=lambda key:tuple(str(k) if k is not None else "" for k in key))
+
+def count_delta(before,after):
+    if before is None or after is None:return None
+    return {k:after.get(k,0)-before.get(k,0) for k in sorted(set(before)|set(after))}
+
+def snapshot_summary(matrix):
+    return {k:matrix[k] for k in ("gateway_version","audited_devices","matching_total","enrolled_total",
+                "missing_matching_rows","complete_for_matching_scope","complete_for_enrolled_scope",
+                "all_audited_status_reported","status_counts","read_reason_counts",
+                "provider_failure_reason_totals","channel_receipt_counts","property_receipt_counts",
+                "provider_failure_reason_attribution_counts")}|{
+                "read_failure_category_counts":matrix.get("read_failure_category_counts",{})}
+
+def cohort_summary(group):
+    if group is None:return None
+    return {k:group[k] for k in ("audited_devices","status_counts","read_reason_counts",
+                                "provider_failure_reason_totals","channel_receipt_counts",
+                                "property_receipt_counts","provider_failure_reason_attribution_counts")}|{
+                                "read_failure_category_counts":group.get("read_failure_category_counts",{})}
+
+def timeout_field_summary(group,field):
+    if group is None:return None
+    d=group["properties"].get(field,{})
+    sampled=d.get("field_diagnostic_sampled",0)
+    return {"sampled_diagnostics":sampled,
+            "timeout_receipts":d.get("field_provider_failure_reasons",{}).get(FAILED_TIMEOUT,0),
+            "valid_receipts":sum(d.get("field_diagnostic_counts",{}).get(k,0) for k in VALID_RECEIPTS)}
+
+def observed_timeout_class(before,after):
+    # A zero count can be insufficient evidence, never proof of repair.
+    if after and before:return "timeouts_observed_in_both_snapshots"
+    if after:return "timeouts_observed_in_current_snapshot"
+    if before:return "prior_timeout_not_observed_in_current_snapshot"
+    return "no_timeout_receipts_reported"
+
+def timeout_fields_delta(before,after):
+    fields=set()
+    for group in (before,after):
+        if group is not None:
+            fields.update(f for f,d in group["properties"].items() if d.get("field_provider_failure_reasons",{}).get(FAILED_TIMEOUT,0)>0)
+    out={}
+    for field in sorted(fields):
+        a,b=timeout_field_summary(before,field),timeout_field_summary(after,field)
+        a_count=a["timeout_receipts"] if a is not None else 0
+        b_count=b["timeout_receipts"] if b is not None else 0
+        out[field]={"previous":a,"current":b,
+                    "classification":observed_timeout_class(a_count,b_count)}
+    return out
+
+def cohort_comparison(before,after):
+    a,b=cohort_summary(before),cohort_summary(after)
+    return {"previous":a,"current":b,
+            "status_count_delta":None if a is None or b is None else count_delta(a["status_counts"],b["status_counts"]),
+            "read_reason_count_delta":None if a is None or b is None else count_delta(a["read_reason_counts"],b["read_reason_counts"]),
+            "whole_read_failure_count_delta":None if a is None or b is None else count_delta(a["read_failure_category_counts"],b["read_failure_category_counts"]),
+            "provider_reason_count_delta":None if a is None or b is None else count_delta(a["provider_failure_reason_totals"],b["provider_failure_reason_totals"]),
+            "cohort_size_changed":None if a is None or b is None else a["audited_devices"]!=b["audited_devices"],
+            "timeout_classification":observed_timeout_class(
+                 a["provider_failure_reason_totals"].get(FAILED_TIMEOUT,0) if a else 0,
+                 b["provider_failure_reason_totals"].get(FAILED_TIMEOUT,0) if b else 0),
+            "whole_read_timeout_classification":observed_timeout_class(
+                 a["read_failure_category_counts"].get("provider_timeout",0) if a else 0,
+                 b["read_failure_category_counts"].get("provider_timeout",0) if b else 0),
+            "timeout_fields":timeout_fields_delta(before,after),
+            # Counts are not instructions to rescan; the owner picks targets.
+            "current_follow_up":None if b is None else {
+                "directory_offline_rows":b["read_reason_counts"].get("directory_reported_offline",0),
+                "unknown_rows":b["status_counts"]["unknown"],
+                "unavailable_rows":b["status_counts"]["unavailable"],
+                "query_failed_rows":b["status_counts"]["query_failed"],
+                "whole_read_timeout_rows":b["read_failure_category_counts"].get("provider_timeout",0),
+                "property_or_channel_timeout_receipts":b["provider_failure_reason_totals"].get(FAILED_TIMEOUT,0)
+            }}
+
+def private_bindings(config,matrix):
+    # Exact matching is separately opt-in and uses no token/auth contents,
+    # no directory calls, no account lookup and no persistent pseudonyms.
+    require(config is not None and matrix["backend"]=="community_cloud")
+    home=config.get("community_home_id")
+    require(isinstance(home,str) and HOME.fullmatch(home))
+    groups=public_groups(config)
+    # Scoped or inconsistent configuration cannot substantiate owner-wide
+    # enrollment correspondence. Partial pages of a consistent enrollment
+    # are still permitted; only exact common sampled rows are compared.
+    require(len(groups)==matrix["enrolled_total"])
+    bindings={}
+    seen_did=set()
+    for d in config["devices"]:
+        ident=d["id"];did=d.get("community_did");g=groups[ident]
+        require(isinstance(did,str) and DID.fullmatch(did) and did not in seen_did
+                and d.get("allowed_ops")==[])
+        seen_did.add(did)
+        # Incomplete/mismatched public model metadata is not strong enough
+        # for a stable binding even if two opaque identifiers agree.
+        bindings[ident]=(g,did,d["spec_type"]) if g[2] is not None and g[3] is not None else None
+    return home,bindings
+
+def sampled_rows(pages):
+    # Called only after aggregate validated the page/row structure and unique
+    # identifiers. Untrusted extra keys are never returned from the comparator.
+    return {r["id"]:r for p in pages for r in p["devices"]}
+
+def field_timeout_transition(previous,current):
+    a=previous is not None and previous.get("provider_reason")==FAILED_TIMEOUT
+    b=current is not None and current.get("provider_reason")==FAILED_TIMEOUT
+    if a:
+        if b:return "timeout_in_both_exact_fields"
+        if current is None:return "prior_timeout_field_not_resampled"
+        if current["status"] in VALID_RECEIPTS:return "timeout_then_valid_receipt"
+        return "prior_timeout_then_nonvalid_field_diagnostic"
+    if b:
+        return "current_timeout_without_prior_field_evidence" if previous is None else "current_timeout_after_other_field_diagnostic"
+    return None
+
+def matched_counts():
+    return {"matched_sampled_rows":0,"status_transitions":{},
+            "reported_after_unknown_rows":0,"reported_after_unavailable_rows":0,
+            "reported_after_explicit_directory_offline_rows":0,
+            "whole_read_timeout_in_both_rows":0,"whole_read_timeout_then_reported_rows":0,
+            "timeout_field_transitions":{}}
+
+def increment(hist,k):
+    hist[k]=hist.get(k,0)+1
+
+def add_matched(result,a,b):
+    result["matched_sampled_rows"]+=1
+    previous,current=a["status"],b["status"]
+    increment(result["status_transitions"],previous+"_to_"+current)
+    if current=="reported":
+        if previous=="unknown":result["reported_after_unknown_rows"]+=1
+        if previous=="unavailable":result["reported_after_unavailable_rows"]+=1
+        if a.get("read_reason")=="directory_reported_offline":result["reported_after_explicit_directory_offline_rows"]+=1
+    if a.get("read_failure_category")=="provider_timeout":
+        if b.get("read_failure_category")=="provider_timeout":result["whole_read_timeout_in_both_rows"]+=1
+        if current=="reported":result["whole_read_timeout_then_reported_rows"]+=1
+    fields_a,fields_b=a.get("field_diagnostics",{}),b.get("field_diagnostics",{})
+    for f in sorted(set(fields_a)|set(fields_b)):
+        transition=field_timeout_transition(fields_a.get(f),fields_b.get(f))
+        if transition is not None:
+            increment(result["timeout_field_transitions"].setdefault(f,{}),transition)
+
+def canonical_matched_counts(counts):
+    # Do not preserve even the ordering in which private IDs contributed to
+    # histogram keys; order by the finite public classifications instead.
+    return {**counts,"status_transitions":dict(sorted(counts["status_transitions"].items())),
+            "timeout_field_transitions":{
+                f:dict(sorted(values.items())) for f,values in sorted(counts["timeout_field_transitions"].items())}}
+
+def exact_sampled_comparison(previous_pages,pages,previous_config,config,previous,current):
+    require(previous_config is not None and config is not None)
+    home_a,binding_a=private_bindings(previous_config,previous)
+    home_b,binding_b=private_bindings(config,current)
+    require(home_a==home_b)
+    a,b=sampled_rows(previous_pages),sampled_rows(pages)
+    common=set(a)&set(b)
+    total=matched_counts();groups={}
+    changed_or_unverifiable=0
+    for ident in sorted(common):
+        # Never join by device name, kind, numerical offsets, or model alone.
+        left,right=binding_a.get(ident),binding_b.get(ident)
+        if left is None or right is None or left!=right:
+            changed_or_unverifiable+=1
+            continue
+        group=left[0]
+        add_matched(total,a[ident],b[ident])
+        add_matched(groups.setdefault(group,matched_counts()),a[ident],b[ident])
+    require(total["matched_sampled_rows"]+changed_or_unverifiable==len(common))
+    return {**canonical_matched_counts(total),
+            "previous_only_sampled_rows":len(set(a)-set(b)),
+            "current_only_sampled_rows":len(set(b)-set(a)),
+            "common_id_changed_or_unverifiable_binding_rows":changed_or_unverifiable,
+            "groups":[{**dict(zip(GROUP_KEYS,key)),**canonical_matched_counts(groups[key])} for key in sorted_keys(groups)],
+            "identity_basis":"owner_attested_same_household_and_enrollment_exact_local_bindings_not_live_verified",
+            "note":"Only exact common sampled row IDs with unchanged private DID and full configured specification "
+                   "were joined locally. No identifier or persistent pseudonym is exported. "
+                   "Status or receipt recovery is observed evidence, not proof of physical recovery or a fixed provider fault."}
+
+def compare(previous_pages,pages,previous_config=None,config=None,*,match_same_enrollment=False):
+    """Two independent local snapshots; comparison never reads a provider."""
+    require((previous_config is None)==(config is None) and type(match_same_enrollment) is bool)
+    require(not match_same_enrollment or config is not None)
+    previous=aggregate(previous_pages,previous_config)
+    current=aggregate(pages,config)
+    require(previous["status"]==current["status"]=="aggregate_only")
+    require(all(previous[k]==current[k] for k in ("backend","scope","simulation")))
+    a={group_key(g):g for g in previous["groups"]}
+    b={group_key(g):g for g in current["groups"]}
+    report={"schema_version":1,"status":"comparison_only","backend":current["backend"],"scope":current["scope"],
+            "simulation":current["simulation"],"previous":snapshot_summary(previous),"current":snapshot_summary(current),
+            "gateway_version_changed":previous["gateway_version"]!=current["gateway_version"],
+            "both_complete_for_enrolled_scope":previous["complete_for_enrolled_scope"] and current["complete_for_enrolled_scope"],
+            "both_complete_for_matching_scope":previous["complete_for_matching_scope"] and current["complete_for_matching_scope"],
+            "both_all_audited_status_reported":previous["all_audited_status_reported"] and current["all_audited_status_reported"],
+            "status_count_delta":count_delta(previous["status_counts"],current["status_counts"]),
+            "read_reason_count_delta":count_delta(previous["read_reason_counts"],current["read_reason_counts"]),
+            "whole_read_failure_count_delta":count_delta(previous.get("read_failure_category_counts",{}),current.get("read_failure_category_counts",{})),
+            "provider_reason_count_delta":count_delta(previous["provider_failure_reason_totals"],current["provider_failure_reason_totals"]),
+            "cohorts":[{**dict(zip(GROUP_KEYS,key)),**cohort_comparison(a.get(key),b.get(key))}
+                       for key in sorted_keys(set(a)|set(b))],
+            "comparison_basis":"cohort_counts_only_no_same_device_correspondence",
+            "exact_sampled_comparison":None,"physical_verification":False,"control_commands_sent":0,
+            "note":"Raw observed count deltas have no denominator normalization or causal interpretation. "
+                   "A missing cohort, incomplete scope, changed enrollment, missing field classification or gateway version change "
+                   "can account for apparent improvement. Repeated cohort timeouts may concern different devices. "
+                   "No new query, account access, appliance command, repair or App-parity claim."}
+    if match_same_enrollment:
+        report["exact_sampled_comparison"]=exact_sampled_comparison(previous_pages,pages,previous_config,config,previous,current)
+        report["comparison_basis"]="cohort_counts_and_owner_attested_exact_local_sampled_matches"
+    return report
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--audit", action="append",type=Path,required=True,
                    help="Repeat for private absolute JSON audit page paths (one household/sweep)")
     p.add_argument("--community-config",type=Path,help="Optional explicitly selected owner-private community config; public model labels only")
     p.add_argument("--coverage",type=Path,help="Optional separate private provider coverage snapshot")
+    p.add_argument("--previous-audit",action="append",type=Path,
+                   help="Compare with a separate earlier private audit sweep; repeat for all previous pages")
+    p.add_argument("--previous-community-config",type=Path,
+                   help="Earlier sweep's separately selected private config (required if comparison has current config)")
+    p.add_argument("--match-same-enrollment",action="store_true",
+                   help="Owner attests same home and enrollment identity; compare exact unchanged local bindings without exporting identifiers")
     args = p.parse_args()
     try:
         require(1 <= len(args.audit) <= MAX_PAGES)
-        paths = args.audit + ([args.community_config] if args.community_config else []) + ([args.coverage] if args.coverage else [])
+        if args.previous_audit:
+            require(1<=len(args.previous_audit)<=MAX_PAGES and args.coverage is None
+                    and (args.previous_community_config is None)==(args.community_config is None)
+                    and (not args.match_same_enrollment or args.community_config is not None))
+            require(not ({f.resolve(strict=True) for f in args.audit}&{f.resolve(strict=True) for f in args.previous_audit}))
+        else:
+            require(args.previous_community_config is None and not args.match_same_enrollment)
+        paths = args.audit + (args.previous_audit or []) + [
+            f for f in (args.community_config,args.previous_community_config,args.coverage) if f is not None]
         require(sum(f.stat().st_size for f in paths) <= MAX_INPUT_BYTES)
-        report = aggregate([read_private_json(f) for f in args.audit],
-                           read_private_json(args.community_config) if args.community_config else None,
-                           read_private_json(args.coverage) if args.coverage else None)
+        pages=[read_private_json(f) for f in args.audit]
+        config=read_private_json(args.community_config) if args.community_config else None
+        if args.previous_audit:
+            report=compare([read_private_json(f) for f in args.previous_audit],pages,
+                           read_private_json(args.previous_community_config) if args.previous_community_config else None,
+                           config,match_same_enrollment=args.match_same_enrollment)
+            ok=report["both_complete_for_matching_scope"] and report["both_all_audited_status_reported"]
+        else:
+            report=aggregate(pages,config,read_private_json(args.coverage) if args.coverage else None)
+            ok=report["complete_for_matching_scope"] and report["all_audited_status_reported"]
         print(json.dumps(report,ensure_ascii=False,indent=2,allow_nan=False))
-        return 0 if report["complete_for_matching_scope"] and report["all_audited_status_reported"] else 1
+        return 0 if ok else 1
     except (OSError,UnicodeError,ValueError,TypeError,KeyError,AttributeError,OverflowError,PrivateFileError):
         print("Capability matrix refused: use consistent, private owner-local audit and optional community evidence files.",file=sys.stderr)
         return 2

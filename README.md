@@ -89,6 +89,19 @@ python3 mhome.py --token-file /private/read.token --json audit --batch --limit 5
 
 进度只在 stderr 输出；stdout 仍是完整 JSON。🩺 网关启动前检查 SDK；整批和单台读取失败均提供脱敏类别，区分上游目录报离线与读取链路故障；普通属性失败按精确允许的属性名归因，未知上游原因仍标未分类。新增 `read_diagnostic_totals` 分类统计，区分缺字段、空值、上游读取失败和非法数值；有效部分读数不代表全功能正常。详见 [社区诊断文档](COMMUNITY_CLOUD.md)。
 
+### 🛡️ 多家庭部署：先检查再启动
+
+为每个家庭保留独立私有配置、读令牌与端口。启动前用实际端口预检；监听器不会自行修改 Host 白名单：
+
+```sh
+python3 mhomebento.py check --config ./config/config.json --port 9271
+python3 mhomebento.py serve --config ./config/config.json --port 9271
+# 只读、无令牌边界检查（另一个终端；适用于私有环回只读配置）
+python3 startup.py verify --config ./config/config.json --port 9271
+```
+
+若私有配置仍允许旧端口，启动在加载凭据和连接上游之前报 `loopback_host_port_mismatch`；不是米家授权过期。只读边界检查必须同时获得 401（正确 Host 的无令牌请求）和两个 403（陌生 Host、陌生 Origin），不发送设备操作；随后仍需核对同户只读令牌与 MCP 版本、工具列表。`startup.py plan/run/verify` 端口不符统一退出 78；正确端口下 root 仍禁止 plan/run（退出 2）。🧪 独立 Demo 默认关闭，记忆亮度 40%、风速 25%，先确认模拟开机再验收数值调节；不影响真实家电。详见 [原生启动与恢复](STARTUP.md)。
+
 ## 🧭 米家 App 功能对齐 · 五项推进
 
 目标是让已授权米家家电的日常终端/MCP 使用体验尽可能完整。能力、授权和实物验收分别记录。
@@ -96,9 +109,9 @@ python3 mhome.py --token-file /private/read.token --json audit --batch --limit 5
 | 方向 | 已落地与下一步 |
 |:--|:--|
 | 🔍 设备兼容与诊断 | 新增网关指示灯码/照度只读候选；上游失败原因分类，不猜测状态；持续验证剩余型号 |
-| 📊 [型号与属性能力矩阵](CAPABILITY_MATRIX.md) | 离线汇总已报告、未采样、候选能力、当前检测/授权，不暴露设备标识 |
-| 🧭 [精确读取诊断](CAPABILITY_MATRIX.md) | 区分规格未声明、属性回执、通道超时和目录可用性，新增计数对账与全量只读验收说明；不追加请求、不臆断故障 |
-| 🎛️ [低风险控制验收](CONTROL_ACCEPTANCE.md) | 已明确授权的普通灯/风扇：本机预检、本人单次确认、回读与 App 对账；社区云无写权限 |
+| 📊 [型号与属性能力矩阵](CAPABILITY_MATRIX.md) | 离线汇总和前后快照差异；默认仅按型号版本与精确字段比较计数，不推断同一设备或真实恢复 |
+| 🧭 [精确读取诊断](COMMUNITY_CLOUD.md) | 区分规格未声明、属性回执、通道超时和目录可用性；独立的所有者单设备分组/逐通道比较（普通巡检不增加请求，不自动重试） |
+| 🎛️ [低风险控制验收](CONTROL_ACCEPTANCE.md) | 已授权普通灯/风扇：电源、亮度、色温、风速百分比按实际能力预检、本人单次确认与 App 对账；数值物理效果仍需独立验证，社区云无写权限 |
 | 📜 [本地事件历史](EVENT_HISTORY.md) / [场景编辑](SCENE_PREVIEW.md) | 有限前台观察匿名归档与 Emoji 摘要；固定灯/风扇场景新增、替换与删除私有预览，不执行、不接管云推送 |
 | 🧩 [官方能力与授权路线](OFFICIAL_CAPABILITIES.md) | 配网、共享、固件、场景、耗材和专属设备的可行性/缺口与验收门槛 |
 

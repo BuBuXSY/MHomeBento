@@ -4,11 +4,13 @@
 Generation validates local metadata and optional SDK compatibility; it does
 not read any token or contact devices,
 and writes only an explicitly requested new private file. A manually activated
-plan launches this module's guarded run command, not a shell.
+plan launches this module's guarded run command, not a shell. The verify
+command performs only unauthenticated requests to the selected local port.
 """
 import argparse
 import csv
 import hashlib
+import http.client
 import json
 import logging
 import os
@@ -45,6 +47,28 @@ class StartupRuntimeError(StartupError):
         } else "gateway_dependency_incompatible"
         super().__init__(self.category)
 
+
+class StartupBindingError(StartupError):
+    """A static Host/Origin mismatch cannot be fixed by timed restart."""
+
+    def __init__(self, category):
+        self.category = category if category in {
+            "loopback_host_port_mismatch", "loopback_origin_port_mismatch"
+        } else "loopback_host_port_mismatch"
+        super().__init__(self.category)
+
+
+class StartupOwnerError(StartupError):
+    """A valid binding still must not activate a privileged service."""
+
+
+class StartupProbeError(StartupError):
+    """Only fixed probe stage and numeric status leave the local verifier."""
+
+    def __init__(self, stage, status=None):
+        self.stage = stage
+        self.status = status
+        super().__init__("Local unauthenticated boundary check failed")
 
 def check_runtime(c):
     # Validate the currently running gateway interpreter itself, not the
@@ -161,7 +185,7 @@ def verify_ref(root, name):
     physical_path(p)
     return p
 
-def check_config(config, port):
+def check_config(config, port, *, require_owner=False):
     port = port_number(port)
     p, c, digest = config_snapshot(config)
     if c.get("backend") not in SUPPORTED_BACKENDS or c.get("allow_writes") is not False:
@@ -171,8 +195,14 @@ def check_config(config, port):
     def exact_subset(value, allowed, required=False):
         return (isinstance(value, list) and all(isinstance(v, str) and v in allowed for v in value)
                 and len(set(value)) == len(value) and (not required or "127.0.0.1:" + str(port) in value))
-    if not exact_subset(c.get("allowed_hosts"), hosts, required=True) or not exact_subset(c.get("allowed_origins", []), origins):
-        raise StartupError("Only exact loopback Host/Origin entries matching the selected port are permitted; no wildcard, remote or implicit host")
+    if not exact_subset(c.get("allowed_hosts"), hosts, required=True):
+        raise StartupBindingError("loopback_host_port_mismatch")
+    if not exact_subset(c.get("allowed_origins", []), origins):
+        raise StartupBindingError("loopback_origin_port_mismatch")
+    # Diagnose static binding errors before the owner/platform gate, but
+    # never inspect token/provider metadata or run a privileged service.
+    if require_owner and os.name != "nt" and os.getuid() == 0:
+        raise StartupOwnerError("native_startup_requires_ordinary_owner")
     verify_ref(p.parent, c.get("read_token_file"))
     clients = c.get("clients", [])
     if not isinstance(clients, list) or len(clients) > 32:
@@ -275,11 +305,9 @@ def _set_text(element, value):
     return element
 
 def plan(config, port, instance=None, platform="auto", output=None):
+    p, c, digest = check_config(config, port, require_owner=True)
     native = choose_platform(platform)
-    if os.name != "nt" and os.getuid() == 0:
-        raise StartupError("Generate startup plans as the ordinary owner user, not root")
     label = label_for(instance, port_number(port))
-    p, c, digest = check_config(config, port)
     runtime_preflight = check_runtime(c)
     argv = launch_args(p, port, digest)
     if native == "macos":
@@ -307,6 +335,55 @@ def plan(config, port, instance=None, platform="auto", output=None):
             "runtime_preflight": runtime_preflight,
             "note": "User session/login startup only. Recheck and regenerate a new template after configuration changes."}
 
+def probe_boundaries(port):
+    """No credentials or redirects. Verify responses without reading body."""
+    port = port_number(port)
+    checks = (
+        ("no_token", {}, 401),
+        ("foreign_host", {"Host": f"mhomebento.invalid:{port}"}, 403),
+        ("foreign_origin", {"Origin": f"http://mhomebento.invalid:{port}"}, 403),
+    )
+    statuses = {}
+    for stage, headers, expected in checks:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+        try:
+            conn.request("POST", "/mcp", b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
+                         {"Content-Type": "application/json", **headers})
+            response = conn.getresponse()
+            try:
+                status = response.status
+            finally:
+                response.close()
+        except (OSError, http.client.HTTPException):
+            raise StartupProbeError(stage) from None
+        finally:
+            conn.close()
+        if status != expected:
+            raise StartupProbeError(stage, status)
+        statuses[stage] = status
+    return statuses
+
+
+def verify(config, port):
+    # Revalidate the chosen config and exact Host/Origin *before* contacting
+    # anything. This is not identity verification; a different listener could
+    # emit the same status. Owner must separately use same-home read token.
+    _, c, _ = check_config(config, port)
+    runtime_preflight = check_runtime(c)
+    statuses = probe_boundaries(port)
+    return {
+        "status": "loopback_unauthenticated_boundaries_verified",
+        "loopback": f"127.0.0.1:{port}",
+        "runtime_preflight": runtime_preflight,
+        "http_status": statuses,
+        "auth_header_sent": False,
+        "control_commands_sent": 0,
+        "gateway_identity_verified": False,
+        "service_autostart_verified": False,
+        "physical_appliance_verification": False,
+        "note": "Local HTTP boundary only. Verify backend/version and read-only tool list using this home's own read token before claiming gateway readiness.",
+    }
+
 class LoopbackHTTPServer(GatewayLoopbackHTTPServer):
     """Use the same exclusive numeric loopback server as foreground serve."""
     def server_bind(self):
@@ -316,7 +393,9 @@ class LoopbackHTTPServer(GatewayLoopbackHTTPServer):
             raise StartupError(str(e)) from None
 
 def run(config, port, expected):
-    p, c, digest = check_config(config, port)
+    p, c, digest = check_config(config, port, require_owner=True)
+    if host_platform() not in PLATFORMS:
+        raise StartupError("Guarded startup unavailable on this host")
     if not isinstance(expected, str) or not HASH.fullmatch(expected) or digest != expected:
         raise StartupError("Reviewed configuration changed; regenerate the startup plan")
     check_runtime(c)
@@ -340,7 +419,8 @@ def main():
     cmds = ap.add_subparsers(dest="command", required=True)
     p = cmds.add_parser("plan")
     r = cmds.add_parser("run", help="guarded foreground listener; automatically used only after owner's explicit activation")
-    for cmd in (p, r):
+    v = cmds.add_parser("verify", help="unauthenticated local HTTP boundary check; no token or device read")
+    for cmd in (p, r, v):
         cmd.add_argument("--config", required=True, type=Path)
         cmd.add_argument("--port", required=True, type=int)
     p.add_argument("--platform", choices=["auto", "linux", "macos", "windows", "openwrt"], default="auto")
@@ -351,12 +431,9 @@ def main():
     try:
         if args.command == "plan":
             print(json.dumps(plan(args.config, args.port, args.instance, args.platform, args.output), ensure_ascii=False, indent=2))
+        elif args.command == "verify":
+            print(json.dumps(verify(args.config, args.port), ensure_ascii=False, indent=2))
         else:
-            # Refuse implicit privileged service activation on POSIX.
-            if os.name != "nt" and os.getuid() == 0:
-                raise StartupError("Run native startup as the ordinary owner user, not root")
-            if host_platform() not in PLATFORMS:
-                raise StartupError("Guarded startup unavailable on this host")
             logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
             run(args.config, args.port, args.config_sha256)
         return 0
@@ -367,6 +444,18 @@ def main():
         # Configuration/environment errors cannot heal on timed retries.
         # systemd's generated unit suppresses retries for this specific code.
         return 78
+    except StartupBindingError as exc:
+        print(f"Startup refused: {exc.category}; use the configured port or review matching exact loopback Host/Origin entries yourself. No entries changed (see STARTUP.md).", file=sys.stderr)
+        return 78
+    except StartupOwnerError:
+        print("Startup refused: native_startup_requires_ordinary_owner; use an ordinary owner account, not root (see STARTUP.md).", file=sys.stderr)
+        return 2
+    except StartupProbeError as exc:
+        # Stages are generated internally; HTTP status only, no raw body, URL,
+        # server header, credential or upstream exception text.
+        message = "loopback_unreachable_or_invalid_http" if exc.status is None else f"unexpected HTTP {exc.status}"
+        print(f"Local verify failed: {exc.stage}; {message}. Check the intended local service; no credential sent.", file=sys.stderr)
+        return 1
     except (StartupError, MaintenanceError, PrivateFileError, OSError,
             ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
         # Do not print private configuration or paths on failure.

@@ -2,7 +2,9 @@
 
 **离线、只读、无额外上游查询。** `capability_matrix.py` summarises existing
 private `mhome.py --json audit` responses into counts by gateway kind, and
-optionally the exact configured community model. It does not connect to a
+optionally the exact configured community model and integer public specification
+version (`spec_version`). Different known specification versions remain separate
+cohorts; unresolved metadata leaves the model/version unset. It does not connect to a
 gateway, read account credentials, perform a new probe, or send an action.
 A model label must agree with the structured MIoT URN in the optional owner
 configuration; otherwise the report omits it. This is a configured identity,
@@ -49,8 +51,10 @@ reported page; inspect the JSON counts rather than repeating the same query.
 community gateway JSON for its configured identity grouping. It never follows
 any paths in that configuration, requests the provider, or reads token or
 authorization files. The same internal IDs and kinds must match all audited
-rows. Public-looking model labels are emitted only when the model and full
-URN's vendor/model/category components are consistent. For the most
+rows. Public-looking model labels and the numeric public specification version
+are emitted only when the model and full URN's vendor/model/category components
+are consistent. This does not report the full URN, a firmware version, or a
+physical binding. For the most
 privacy-preserving result, omit this option to group by kind only.
 Model labels themselves can reveal what products a household owns, so even
 aggregates should only be shared after the owner reviews the output.
@@ -194,11 +198,88 @@ previous survey may reflect provider availability or inventory changes, not
 proof that a fault is repaired. A successful complete sweep can still return 1
 if any device did not report. No control, permission change or credential export.
 
+## 🔄 两次审计对照 / Offline comparison of two sweeps
+
+Reuse the two already captured private audit directories. No new scan or
+provider query is performed, and no authentication file is opened.
+Use the same supported backend and scope; incompatible backends/scopes are
+rejected. Repeat `--audit` for every current page and `--previous-audit`
+for every earlier page (one household/sweep per input, do not reuse the same
+page file in the two sweeps).
+
+```sh
+python3 capability_matrix.py \
+  --previous-audit /absolute/private/previous/page0.json \
+  --previous-audit /absolute/private/previous/page5.json \
+  --audit /absolute/private/current/page0.json \
+  --audit /absolute/private/current/page5.json
+```
+
+By default this is **cohort counts only**, never a same-device join. If the
+owner has both sweep-time configurations, add both
+`--previous-community-config /absolute/private/previous/config.json` and
+`--community-config /absolute/private/current/config.json`. Both are required
+for model/spec-version granularity; use neither for kind-only reporting.
+If enrollment/config changed, use the separately captured corresponding
+configuration rather than assigning the current model to the old audit.
+A cohort that appears in only one sweep has a null opposing cohort rather
+than an invented zero or a repair. Per-cohort count deltas are the observed
+counts, not normalized improvement rates. Coverage flags explicitly expose
+partial/filtered sweeps, enrolled and audited totals, missing rows, and
+gateway-version changes. The top-level raw deltas and cohort-level status,
+read-reason and whole-read/receipt-failure deltas are not evidence of causality.
+
+- `timeout_classification` and `whole_read_timeout_classification` distinguish
+  receipt reason `reported_timeout` from the whole-read category
+  `provider_timeout`. Timeouts in both cohorts might refer to unrelated devices.
+- `timeout_fields` uses exact approved per-field labels (including the
+  switch `SIID:PIID` channel); it reports diagnostic count, timeout receipts
+  and valid receipts from each snapshot. Missing classification or fewer
+  sampled channels is not recovery. Legacy unattributed errors cannot be
+  assigned to a particular field.
+- `current_follow_up` summarizes the current explicit directory-offline
+  rows, unknown/unavailable/query-failed rows, whole-read timeout rows and
+  property/channel timeout counts for each cohort. These help the owner
+  choose targeted bounded follow-up; they are not commands to poll again.
+
+**Optional owner-attested exact local matching.** If the two configs come from
+the same household and credential/enrollment identity, the owner may explicitly
+add `--match-same-enrollment` to the above comparison with both configuration
+arguments. This is an attestation, not detected account identity. The local
+tool verifies equal configured home IDs, unambiguous private DID entries,
+consistent enrolled counts and exact unchanged sampled row-ID + DID + full
+model/specification/category/kind bindings. Invalid/changed/unverified model
+bindings are not matched. Only the common audited rows are considered, even
+if either sweep is incomplete. If the history or household identity cannot
+be established, omit this option.
+
+`exact_sampled_comparison` contains only aggregate status transitions and
+matched/unmatched counts, by public model and specification version when
+known. It emits no identifiers or stable pseudonyms, no token or state values.
+A transition from directory-reported offline / unknown to reported proves
+only a later reported observation. For an exact sampled field,
+`timeout_in_both_exact_fields` identifies recurring reported timeouts,
+`timeout_then_valid_receipt` a valid later receipt, and
+`prior_timeout_field_not_resampled` an unresolved gap in evidence.
+A later nonvalid diagnostic is not a recovered receipt. Whole-read timeouts
+and field timeouts remain distinct. None proves an appliance physically
+recovered, an upstream bug was repaired, or a control operation works.
+
+Exit 0 in comparison mode means **both** matching scopes are fully represented
+and all audited rows reported; 1 means partial/unreported/pending evidence,
+not a refusal. Exit 2 means invalid/unreadable/inconsistent input. The
+`--coverage` single-snapshot option is not mixed into two-sweep evidence.
+All results remain aggregate-only but model/spec information and small cohort
+counts can reveal what the household owns; review before sharing publicly.
+
 ## 🧪 本地测试 / Verification
 
 `python -m unittest -v test_capability_matrix` exercises real demo HTTP MCP
 `mhome.py audit` -> private JSON -> matrix CLI, private input rejection,
 deduplication, pagination gaps, model mismatch omission, typed states,
 unreported values, failed-link/whole-read category reconciliation, finite
-ordinary property receipt labels, and role/physical-verification boundaries. No real Xiaomi
+ordinary property receipt labels, independent sweep/partial coverage comparisons,
+owner-attested exact sampled transitions, unresolved field omissions,
+adversarial identity/scope/reason rejection, and role/physical-verification
+boundaries. No real Xiaomi
 account, actual home appliance, remote write or App UI used.
