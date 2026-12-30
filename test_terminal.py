@@ -27,6 +27,15 @@ class TerminalTests(unittest.TestCase):
         self.script=str(Path(t.__file__).resolve())
     def cli(self,*args):
         return subprocess.run([sys.executable,self.script,"--url",self.url,"--token-file",str(self.root/"read.token"),*args],capture_output=True,text=True)
+    def test_menu_visual_layout_preserves_choices_and_read_only_boundary(self):
+        import re
+        for control in (False,True):
+            menu=t.menu_layout(control)
+            numbers=[int(x) for x in re.findall(r"(?:^|\s)(\d+) (?=\S)",menu)]
+            self.assertEqual(sorted(numbers),list(range(12 if control else 11)))
+            self.assertEqual("手动控制" in menu,control)
+            self.assertNotIn("\x1b",menu)
+            self.assertIn("MHomeBento",menu)
     def test_terminal_real_cli_home_and_rooms(self):
         r=self.cli("home");self.assertEqual(r.returncode,0,r.stderr);self.assertIn("MHomeBento 0.11.0",r.stdout)
         r=self.cli("rooms");self.assertEqual(r.returncode,0,r.stderr);self.assertIn("客厅",r.stdout)

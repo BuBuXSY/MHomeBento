@@ -10,7 +10,7 @@ class Elem{
 class Option extends Elem{constructor(text,value){super();this.textContent=text;this.value=value;}}
 const nodes=Object.fromEntries(["status","devices","count","page","health","next","prev","refresh","rooms","kinds","scenes","backend","login","token","logout"].map(x=>[x,new Elem()]));
 let fail=false, requests=[];
-const report={total:3,next_offset:2,devices:[{device:{id:"lamp",kind:"light",name:"Demo lamp",room:"Study"},state:"off",simulated:true}],page_status:{reported:1,unavailable:0,unknown:0}};
+const report={total:3,next_offset:2,devices:[{device:{id:"lamp",kind:"light",name:"Demo lamp",room:"Study"},state:"off",attributes:{switch_channel_states:{"2:1":true,"3:1":null,"<script>":false,"4:1":"true"}},simulated:true}],page_status:{reported:1,unavailable:0,unknown:0}};
 let deferred;
 async function fetch(url,opts){
   assert.equal(url,"/mcp");assert.equal(opts.credentials,"omit");
@@ -31,6 +31,12 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
   nodes.token.value="not-a-real-token";nodes.login.trigger("submit");await flush();
   assert.match(nodes.backend.textContent,/0\.8\.0/);assert.equal(nodes.count.textContent,"3");
   assert.equal(nodes.devices.children.length,1);assert.match(nodes.health.textContent,/已报告 1/);
+  const card=nodes.devices.children[0];
+  assert.ok(card.children.some(e=>e.textContent.includes("关闭 · 模拟")));
+  assert.ok(card.children.some(e=>e.textContent==="🔌 通道 2:1 · 开启"));
+  assert.ok(card.children.some(e=>e.textContent==="🔌 通道 3:1 · 未知"));
+  assert.ok(!card.children.some(e=>e.textContent.includes("<script>")||e.textContent.includes("通道 4:1")));
+
   nodes.next.trigger("click");await flush();assert.deepEqual(requests.at(-1).args,{offset:2,limit:10});
   assert.equal(nodes.next.disabled,true);assert.equal(nodes.prev.disabled,false);
   nodes.prev.trigger("click");await flush();assert.equal(requests.at(-1).args.offset,0);

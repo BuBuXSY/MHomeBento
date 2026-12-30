@@ -22,9 +22,19 @@ function render(data,offset){
     card.append(element("h3",(icons[d.kind]||"📦")+" "+(d.name||d.id||"未命名")));
     card.append(element("p",d.room||"未分配","room"));
     const state=item.state ?? "unknown";
+    const stateLabels={on:"🟢 开启",off:"⚪ 关闭",unknown:"🟡 未知",unavailable:"🟠 不可用",offline:"🟠 离线",measurement:"📊 测量回执"};
     const offline=["unknown","unavailable","offline"].includes(state);
-    card.append(element("span",state+(item.simulated?" · 模拟":""),"badge"+(offline?" offline":"")));
+    const display=Object.hasOwn(stateLabels,state)?stateLabels[state]:String(state);
+    card.append(element("span",display+(item.simulated?" · 模拟":""),"badge"+(offline?" offline":state==="measurement"?" measurement":"")));
     const attrs=item.attributes||{};
+    const channels=attrs.switch_channel_states;
+    // Render only exact, typed channel receipts; never infer the overall power state.
+    if(channels && typeof channels==="object" && !Array.isArray(channels)){
+      for(const [key,value] of Object.entries(channels).slice(0,8)){
+        if(!/^\d{1,3}:\d{1,3}$/.test(key)||!(typeof value==="boolean"||value===null))continue;
+        card.append(element("p","🔌 通道 "+key+" · "+(value===true?"开启":value===false?"关闭":"未知"),"metrics"));
+      }
+    }
     for(const [k,v] of Object.entries(attrs).slice(0,8)){
       if(typeof v==="number"||typeof v==="boolean"||(typeof v==="string"&&v.length<80))card.append(element("p",k+"："+v,"metrics"));
     }

@@ -1,18 +1,89 @@
-# 🏠 MHomeBento 0.11.0 · 米家终端 / MCP
+<div align="center">
 
-[English](README.en.md) · [更新记录](CHANGELOG.md) · [安全边界](SECURITY.md) · [Lite 精简后台](LITE_BACKEND.md) · [🐳 容器版](CONTAINER.md) · [🛠️ 升级与恢复](MAINTENANCE.md) · [🔔 状态监控](STATUS_WATCH.md) · [🧪 原生 MIoT 实验](MIOT_NATIVE.md) · [🔑 独立社区账号后端](COMMUNITY_CLOUD.md) · [⚙️ 开机自启](STARTUP.md)
+<img src="web/brand.svg" alt="MHomeBento — Make your home speak MCP" width="100%">
 
-![CI](https://github.com/BuBuXSY/MHomeBento/actions/workflows/ci.yml/badge.svg) ![MIT](https://img.shields.io/badge/license-MIT-green) 
+# 🏠 MHomeBento
 
-**米家专用的轻量终端与 MCP 网关，面向 Linux / macOS / OpenWrt / Windows。** 像米家 App 一样查看已授权设备、房间、状态和常用控制；同一服务供 Muse/Codex 等 AI 连接。不做万能家庭自动化平台，不添加其他厂商独立协议，不在路由器运行大模型、Docker 或数据库。不是小米官方产品，不代表米家 App 全功能；真实设备仍需验收。
- 
+**让米家，成为 AI 可以理解的家。**
+
+轻量米家终端 · 私有 MCP 网关 · 你的设备，你的权限
+
+[![CI](https://github.com/BuBuXSY/MHomeBento/actions/workflows/ci.yml/badge.svg)](https://github.com/BuBuXSY/MHomeBento/actions/workflows/ci.yml)
+![Version](https://img.shields.io/badge/version-0.11.0-8b9dff?style=flat-square)
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square)
+![License](https://img.shields.io/badge/license-MIT-95f2cf?style=flat-square)
+
+[🇨🇳 简体中文](README.md) · [🇬🇧 English](README.en.md) · [🧭 快速接入](COMMUNITY_CLOUD.md) · [🧾 更新记录](CHANGELOG.md) · [🔐 安全边界](SECURITY.md)
+
+</div>
+
+> 🏡 **把家庭设备、终端与 AI 连接在一起。** MHomeBento 专注米家生态，用同一个网关浏览已登记家庭设备、房间、状态和能力，通过 MCP 连接 Muse、Codex 等兼容客户端。默认只读，不需要在路由器运行大模型、数据库或完整 Home Assistant。独立社区查询、原生 LAN 与官方 HA 兼容路线可按需选择；非小米官方产品，不等同于米家 App 全功能。
+
+## ✨ 为什么选择 MHomeBento？
+
+| 🧩 功能 | 💡 体验 |
+|:--|:--|
+| 🏠 家庭设备目录 | 选择家庭、发现房间和兼容设备、按类型筛选 |
+| 📟 终端 + Web | 彩色风格暗色面板、Emoji 菜单、分页回执与能力诊断 |
+| ⚡ MCP | Streamable HTTP、只读 stdio 桥、独立客户端权限 |
+| 🪶 无 HA 也可用 | 独立社区上游扫码后的只读目录；本地 MIoT 按设备核验 |
+| 🛡️ 权限由你掌握 | 默认只读、精确设备白名单、独立令牌、危险功能不开放 |
+| 🔔 可维护 | 状态监测、备份恢复、隔离升级、用户级自启模板 |
+| 💻 跨平台 | Linux / macOS / Windows；OpenWrt BusyBox 安装路径，实机仍需验收 |
+
+## 🚀 60 秒了解项目：先体验 Demo
+
+在可信仓库源码目录，Python 3.10+：
+
+```sh
+python3 mhomebento.py init --dir ./demo-config
+python3 mhomebento.py check --config ./demo-config/config.json
+python3 mhomebento.py serve --config ./demo-config/config.json
+```
+
+在另一个终端执行：
+
+```sh
+python3 mhome.py --token-file ./demo-config/read.token menu
+```
+
+🖥️ 或打开本机 `http://127.0.0.1:9271/dashboard`，在页面密码框输入本机 demo-config/read.token 文件中的令牌。**这是模拟家庭，无真实设备控制。** Windows 使用 `python -X utf8`；初始化必须选择新目录。
+
+## 🗺️ 真实设备路线怎么选？
+
+| 接入方式 | 是否需要 HA | 当前真实用途 |
+|:--|:--:|:--|
+| 🧪 Demo | 否 | 模拟测试，不接真实电器 |
+| 🔌 Standalone | 否 | MCP 连通性与授权状态；无官方账号接入 |
+| 🌐 [社区账户](COMMUNITY_CLOUD.md) | 否 | 经独立上游扫码与家庭选择的实验性只读访问，非官方 SDK |
+| 📶 [MIoT LAN](MIOT_NATIVE.md) | 否 | 精确授权局域网设备；低风险控制按型号和授权核验 |
+| 🏠 [官方 Xiaomi Home + HA](LITE_BACKEND.md) | 是，可远程部署 | 官方集成授权的兼容设备，读写按白名单 |
+
+**不会自动扫码、收集小米密码、开放公网或开启云写控制。** 先本地只读验收，再按实际设备能力选择低风险控制。
+
+## 🧭 文档导航
+
+| 开始使用 | 进阶与维护 |
+|:--|:--|
+| 🔑 [扫码与独立社区账户](COMMUNITY_CLOUD.md) | 🧰 [备份、升级、恢复](MAINTENANCE.md) |
+| 📶 [本地 MIoT](MIOT_NATIVE.md) | ⚙️ [原生启动模板](STARTUP.md) |
+| 🐳 [容器部署](CONTAINER.md) | 🔔 [设备状态监测](STATUS_WATCH.md) |
+| 🪶 [可选 HA Lite](LITE_BACKEND.md) | 🔒 [安全设计](SECURITY.md) |
+| 🤖 [Muse MCP 示例](examples/muse-code.json) | 📜 [版本演进](CHANGELOG.md) |
+
+## 🎯 迈向 1.0.0
+
+当前 **0.11.0** 是试用阶段。优先完善剩余未知/不可用回执的型号诊断、真实设备与 App 对照、查询耗时和恢复验证、低风险控制闭环，以及四平台真实部署。不把模拟、CI 或 MCP 连通性当成真实设备控制验收。现有只读模式与安全护栏始终保留。
+
+---
+
 ## 📦 两种运行方式，同一套 MCP
 
 | | 🪶 原生版（无容器） | 🐳 容器版 |
 |---|---|---|
 | 运行环境 | Python 3.10+；Linux、macOS、Windows、OpenWrt | Docker / Compose；Linux 容器环境 |
 | 初始配置 | 默认预览，仅显式创建新私有目录 | 默认预览，私有配置与镜像分离 |
-| 真实米家 | 已有官方 HA 集成；可选本地 MIoT 实验，仅兼容灯/风扇 | 容器可达且经核验的官方 HA HTTPS 后台 |
+| 真实米家 | 独立社区账号只读、原生 MIoT 实验或官方 HA 集成 | 容器可达且经核验的官方 HA HTTPS 后台 |
 | 独立模式 | 未获官方米家账号授权，仅MCP诊断；另有独立社区云/局域网实验后端 | 同样的待授权诊断模式，不自动启用真设备 |
 | 日常升级 | 新目录暂存代码、校验旧配置、人工切换 | 固定版本构建/镜像、私有配置备份、核验后人工切换 |
 
@@ -125,7 +196,7 @@ python3 mhome.py batch --actions-file ./actions.json --control-token-file ./conf
 |---|---|---|
 | Linux | `sh install.sh` | 原生 Python；官方 HA/demo 与历史实验后端测试 |
 | macOS | `sh install.sh` | 原生 Python；官方路线及客户端纳入原生 CI |
-| Windows | `powershell` 运行 `.\install.ps1` | 原生 Windows Python 和 ACL 安全目录；官方 HA/demo，旧社区 subprocess 适配不支持 |
+| Windows | `powershell` 运行 `.\install.ps1` | 原生 Windows Python 和 ACL 安全目录；官方 HA/demo，旧 mijia-mcp subprocess 适配不支持；独立新版社区路线见专门文档 |
 | OpenWrt | `sh doctor.sh` 和 `sh install.sh` | BusyBox shell 验证；实际 CPU 架构、可用空间、Python 模块及 procd 仍须在路由器验收 |
 
 Linux、macOS、OpenWrt：
@@ -147,7 +218,7 @@ python -X utf8 mhomebento.py serve --config .\config\config.json
 # 第二个终端：python -X utf8 mhome.py menu
 ```
 
-两边默认预览，使用明确的新目录才安装 demo。Windows 配置初始化通过受保护的 DACL 新建私有目录；已有路径 ACL 不符合时拒绝而不是降低权限。Windows NTFS 本地路径，拒绝 UNC、文件重解析点和非受信用户的允许 ACE；凭证验证失败需所有者人工审核。代码升级用 `--code-only` 或 `-CodeOnly` 暂存到新路径，不复制凭证、不重启服务。macOS/Windows 本地测试范围为官方 Xiaomi Home 路径的模拟 REST/SDK、凭证与 CLI；没有实际小米账号或真机联调。OpenWrt 仅验证 BusyBox shell 与相同标准库运行路径，不声称测试了全部 ARM/MIPS 型号。
+两边默认预览，使用明确的新目录才安装 demo。Windows 配置初始化通过受保护的 DACL 新建私有目录；已有路径 ACL 不符合时拒绝而不是降低权限。Windows NTFS 本地路径，拒绝 UNC、文件重解析点和非受信用户的允许 ACE；凭证验证失败需所有者人工审核。代码升级用 `--code-only` 或 `-CodeOnly` 暂存到新路径，不复制凭证、不重启服务。macOS/Windows CI 包含模拟 REST/SDK、凭证与 CLI；CI 不等于所有真实账号、型号或物理控制验收。OpenWrt 仅验证 BusyBox shell 与相同标准库运行路径，不声称测试了全部 ARM/MIPS 型号。
 
 ## v0.7 · 米家日常使用与授权状态
 
@@ -246,7 +317,7 @@ MCP 已连接不代表所有电器都可用：需要分别确认 **客户端 →
 |---|---|---|
 | 支持 Streamable HTTP + 自定义 Bearer 的本地 AI 客户端（Mac/Windows/手机） | 私有 Tailnet HTTPS 地址，read.token | Python MCP SDK 已实测；各产品实际版本、网络、凭据功能需现场验证 |
 | 仅支持 stdio 的 Linux/macOS/Windows 本地 MCP 客户端 | 运行下面的 `mcp_client.py stdio` | Python MCP SDK stdio→HTTP 已实测，只读 |
-| Muse 等云端 SaaS | 仅当运行位置能访问该私网且支持同一传输时才可用 | 尚未验证 Muse，不公开家庭接口来解决连通性 |
+| Muse 等云端 SaaS | 仅当运行位置能访问该私网且支持同一传输时才可用 | 以实际运行环境的私网连通性和工具权限核验为准，不公开家庭接口来解决连通性 |
 | 仅 OAuth 或旧 SSE 的客户端 | 暂不兼容；选择支持现有传输的受信客户端 | 本项目没有实现 OAuth 授权服务器、旧 SSE 或 2026-07-28 新版协议 |
 
 在受信客户端本地保存独立 read.token（POSIX 文件 0600；Windows 检查 DACL），不把 token 当成命令参数、不用 control.token；将示例地址替换为已获许可的私有 HTTPS 域名。
@@ -452,7 +523,7 @@ python3 mcp_client.py check --url https://router.example.invalid/mcp --token-fil
 ## ✅ 测试
 
 `python3 -m unittest -v`（SDK 集成测试需 `mcp` + `httpx`；路由器运行时无这些依赖）。
-119 项 Python 测试（含平台条件跳过）（Python 3.12，MCP SDK 1.29.0，python-miio 0.5.12），包括真实 MCP SDK 握手、授权、列表、读写回执；CLI init/check/serve 另行通过。HA 对接使用本机模拟 REST 服务，MIoT LAN 用真实库的方法及模拟协议传输测试，没有发出真实 UDP 控制指令。社区云端实际 mijia-mcp 0.1.0 握手和只读工具定义验证通过（未登录、未查询真实账号），模拟上游返回与权限校验通过。实际 OpenWrt、Muse、米家账号授权与电器未联调。
+CI 覆盖 Python 3.11/3.12、Linux、macOS、Windows、BusyBox 安装、双源码包、Docker 和 HA Lite。真实 MCP SDK 与模拟设备验证握手、授权、分页、回执及安全控制；固定版本独立社区 provider 的无账号工具握手亦纳入验证。真实物理设备与 OpenWrt 硬件须另行验收；以 [实时 CI](https://github.com/BuBuXSY/MHomeBento/actions) 为准，不把测试数或模拟数据等同于实际兼容范围。
 
 ## 🗺️ 功能演进路线（目标为米家终端与 MCP，不做通用家居平台）
  
