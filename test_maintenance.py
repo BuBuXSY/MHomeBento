@@ -1,5 +1,8 @@
 """Offline lifecycle tests plus real disposable loopback recovery check."""
 from contextlib import redirect_stdout, redirect_stderr
+import hashlib
+import stat
+import zipfile
 import io
 import json
 import os
@@ -13,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 import maintenance as m
-from private_files import verify_private
+from private_files import verify_private,write_private_new,private_directory
 import mhomebento
 import lite_backend as lite
 
@@ -33,6 +36,39 @@ class MaintenanceTests(unittest.TestCase):
     def make_backup(self):
         self.setup_gateway()
         m.backup(self.root,self.snap,stopped=True,apply=True)
+
+    def cli(self,*args):
+        result=subprocess.run([sys.executable,str(Path(m.__file__).resolve()),*map(str,args)],
+                              capture_output=True,text=True,encoding="utf-8",timeout=60)
+        return result
+
+    def release_fixture(self,version,label,extra=None):
+        """Real source-only archive shape, no importable executable candidate."""
+        root=self.base/label;root.mkdir()
+        source={"mhomebento.py":f'VERSION="{version}"\nraise RuntimeError("Never execute candidate")\n'.encode(),
+                "maintenance.py":b"fixture only\n","README.md":b"fixture\n"}
+        if extra:source.update(extra)
+        archives={}
+        for edition in ("native","container-source"):
+            files=dict(source)
+            if edition=="container-source":files["Dockerfile"]=b"FROM scratch\n"
+            name=f"MHomeBento-{version}-{edition}.zip"
+            with zipfile.ZipFile(root/name,"x") as archive:
+                for rel,content in files.items():
+                    entry=zipfile.ZipInfo(f"MHomeBento-{version}-{edition}/{rel}")
+                    entry.create_system=3
+                    entry.external_attr=(stat.S_IFREG|0o644)<<16
+                    archive.writestr(entry,content)
+            archives[name]={"sha256":hashlib.sha256((root/name).read_bytes()).hexdigest(),"file_count":len(files)}
+        (root/"manifest.json").write_text(json.dumps({"version":version,"format":"source-only zip","archives":archives}),encoding="utf-8")
+        return root,source
+
+    def candidate_fixture(self,source):
+        root=self.base/"candidate";root.mkdir()
+        for rel,content in source.items():
+            out=root/rel;out.parent.mkdir(exist_ok=True,parents=True)
+            out.write_bytes(content)
+        return root
 
     def test_preview_no_stop_guard_and_restore_roundtrip(self):
         self.setup_gateway()
@@ -168,6 +204,150 @@ class MaintenanceTests(unittest.TestCase):
         self.assertTrue(m.upgrade_plan("container","9.0.0","9.1.0",self.snap,current_image=old,target_image=new)["no_image_download_or_start"])
         with self.assertRaises(m.MaintenanceError):
             m.upgrade_plan("container","9.0.0","9.1.0",self.snap,current_image=old,target_image="app:latest")
+
+    def test_cli_release_comparison_candidate_restore_review_and_tamper(self):
+        self.make_backup()
+        current,target="9.0.0","9.1.0"
+        r0,_=self.release_fixture(current,"release-old",{"old.py":b"# removed\n"})
+        r1,source=self.release_fixture(target,"release-new",{"new.py":b"# added\n"})
+        candidate=self.candidate_fixture(source)
+        args=("upgrade-plan","--kind","native","--current-version",current,"--target-version",target,
+              "--snapshot",self.snap,"--candidate",candidate,"--current-release",r0,"--target-release",r1,
+              "--restore-to",self.rest)
+        token=(self.root/"read.token").read_text().strip()
+        result=self.cli(*args)
+        self.assertEqual(result.returncode,0,result.stderr)
+        report=json.loads(result.stdout)
+        release=report["release_comparison"]
+        self.assertEqual((release["added_files"],release["removed_files"],release["changed_files"],release["unchanged_files"]),(1,1,1,2))
+        self.assertTrue(release["native_candidate_matches_archive"])
+        self.assertFalse(release["publisher_signature_or_running_image_binding_verified"])
+        self.assertFalse(report["release_provenance_or_compatibility_verified"])
+        self.assertFalse(report["config_preview"]["target_schema_compatibility_verified"])
+        self.assertFalse(report["restore_preview"]["creates_files"])
+        self.assertNotIn(token,result.stdout)
+        self.assertFalse(self.rest.exists())
+        # Mismatched extracted candidate or corrupted selected ZIP both refuse.
+        (candidate/"README.md").write_text("modified",encoding="utf-8")
+        result=self.cli(*args)
+        self.assertEqual(result.returncode,1)
+        self.assertIn("candidate differs",result.stderr)
+        self.assertFalse(self.rest.exists())
+        (candidate/"README.md").write_bytes(source["README.md"])
+        archive=r1/f"MHomeBento-{target}-native.zip"
+        archive.write_bytes(archive.read_bytes()+b"tamper")
+        result=self.cli(*args)
+        self.assertEqual(result.returncode,1)
+        self.assertIn("archive fails manifest",result.stderr)
+        self.assertFalse(self.rest.exists())
+
+        preview=self.cli("restore","--snapshot",self.snap,"--destination",self.rest)
+        self.assertEqual(preview.returncode,0,preview.stderr)
+        self.assertTrue(json.loads(preview.stdout)["preview_only"])
+        restored=self.cli("restore","--snapshot",self.snap,"--destination",self.rest,"--apply")
+        self.assertEqual(restored.returncode,0,restored.stderr)
+        self.assertTrue(json.loads(restored.stdout)["restored_file_set_and_sha256_verified"])
+        reviewed=self.cli("restore-review","--snapshot",self.snap,"--restored",self.rest)
+        self.assertEqual(reviewed.returncode,0,reviewed.stderr)
+        self.assertEqual(json.loads(reviewed.stdout)["status"],"untouched_restoration_verified")
+        self.assertNotIn(token,reviewed.stdout)
+        self.assertFalse(json.loads(reviewed.stdout)["target_runtime_tested"])
+        (self.rest/"read.token").write_bytes(b"x"*len((self.rest/"read.token").read_bytes()))
+        rejected=self.cli("restore-review","--snapshot",self.snap,"--restored",self.rest)
+        self.assertEqual(rejected.returncode,1)
+        self.assertIn("SHA-256 differs",rejected.stderr)
+        self.assertEqual((self.root/"read.token").read_text().strip(),token)
+
+    def test_release_archive_rejects_traversal_and_non_source_even_with_manifest(self):
+        for version,extra in (("9.3.0",{"../escape.py":b"fixture"}),("9.4.0",{"auth.json":b"fixture"})):
+            with self.subTest(version=version):
+                release,_=self.release_fixture(version,"bad-"+version,extra)
+                with self.assertRaises(m.MaintenanceError):m.release_source(release,version,"native")
+
+    def test_container_source_manifest_and_local_image_plan_share_offline_review(self):
+        self.make_backup()
+        current,target="9.0.0","9.1.0"
+        r0,_=self.release_fixture(current,"docker-old")
+        r1,_=self.release_fixture(target,"docker-new")
+        old="mhomebento:"+current;new="mhomebento:"+target
+        ids={"current_local_image_id":"sha256:"+"1"*64,"target_local_image_id":"sha256:"+"2"*64}
+        kwargs=dict(current_release=r0,target_release=r1,current_image=old,target_image=new,restore_to=self.rest,**ids)
+        report=m.upgrade_plan("container",current,target,self.snap,**kwargs)
+        self.assertEqual(report["release_comparison"]["edition"],"container-source")
+        self.assertFalse(report["local_image_ids_verified_against_engine"])
+        self.assertFalse(report["target_runtime_tested"])
+        self.assertFalse(self.rest.exists())
+        self.assertFalse(report["restore_preview"]["creates_files"])
+        actual=self.cli("upgrade-plan","--kind","container","--current-version",current,"--target-version",target,
+                        "--snapshot",self.snap,"--current-image",old,"--target-image",new,
+                        "--current-local-image-id",ids["current_local_image_id"],"--target-local-image-id",ids["target_local_image_id"],
+                        "--current-release",r0,"--target-release",r1,"--restore-to",self.rest)
+        self.assertEqual(actual.returncode,0,actual.stderr)
+        self.assertEqual(json.loads(actual.stdout)["image_reference_mode"],"owner_recorded_local_image_ids")
+        self.assertFalse(self.rest.exists())
+        for overrides in ({"target_local_image_id":ids["current_local_image_id"]},{"current_release":None,"target_release":None}):
+            with self.assertRaises(m.MaintenanceError):m.upgrade_plan("container",current,target,self.snap,**dict(kwargs,**overrides))
+        m.restore(self.snap,self.rest,apply=True)
+        r=m.restore_review(self.snap,self.rest,"container")
+        self.assertTrue(r["restored_file_set_and_sha256_verified"])
+        # The authenticated container's fixed internal health Host cannot drift.
+        proposal=self.base/"proposal";private_directory(proposal)
+        cfg=json.loads((self.rest/"config.json").read_text());cfg["allowed_hosts"]=["127.0.0.1:19284"]
+        write_private_new(proposal/"next.json",json.dumps(cfg))
+        with self.assertRaisesRegex(m.MaintenanceError,"internal loopback health Host"):
+            m.migration_preview(self.snap,proposal/"next.json","container")
+
+    def test_migration_preview_counts_changes_never_applies_or_prints_secrets(self):
+        self.setup_gateway("demo")
+        m.backup(self.root,self.snap,stopped=True,apply=True)
+        original=(self.root/"config.json").read_bytes()
+        proposal=self.base/"proposal";private_directory(proposal)
+        cfg=json.loads(original);cfg.update(allowed_hosts=["127.0.0.1:19284"],allow_writes=True)
+        proposed=proposal/"next.json";write_private_new(proposed,json.dumps(cfg))
+        result=self.cli("migration-preview","--snapshot",self.snap,"--proposed-config",proposed)
+        self.assertEqual(result.returncode,0,result.stderr)
+        report=json.loads(result.stdout)
+        self.assertEqual(report["fields_changed"],2)
+        self.assertFalse(report["before"]["writes_configured"])
+        self.assertTrue(report["proposed"]["writes_configured"])
+        self.assertTrue(report["manual_permission_and_endpoint_review_required"])
+        self.assertFalse(report["migration_applied"])
+        self.assertFalse(report["target_schema_compatibility_verified"])
+        self.assertNotIn("19284",result.stdout)
+        self.assertEqual((self.snap/"data/config.json").read_bytes(),original)
+        self.assertEqual((self.root/"config.json").read_bytes(),original)
+        cfg["read_token_file"]="../outside.token";proposed.write_text(json.dumps(cfg),encoding="utf-8")
+        rejected=self.cli("migration-preview","--snapshot",self.snap,"--proposed-config",proposed)
+        self.assertEqual(rejected.returncode,1)
+        self.assertNotIn("../outside.token",rejected.stderr)
+
+    def test_community_backup_and_review_do_not_follow_external_provider(self):
+        private_directory(self.root)
+        provider_state=self.base/"owner-provider";private_directory(provider_state)
+        write_private_new(provider_state/"auth.json","synthetic-secret-never-copy")
+        write_private_new(self.root/"read.token","r"*40)
+        cfg={"backend":"community_cloud","experimental_mi_home":True,"allow_writes":False,
+             "community_home_id":"selected-home-secret","community_executable":str(self.base/"missing-venv"/"mijiaAPI"),
+             "community_state_dir":str(provider_state),"read_token_file":"read.token",
+             "allowed_hosts":["127.0.0.1:9271"],"allowed_origins":[],
+             "devices":[],"scenes":[],"clients":[]}
+        write_private_new(self.root/"config.json",json.dumps(cfg))
+        with patch("community_backend.MijiaProvider",side_effect=AssertionError("must not initialize provider")):
+            report=m.backup(self.root,self.snap,stopped=True,apply=True)
+            self.assertTrue(report["snapshot_complete"])
+            self.assertFalse(report["config_preview"]["provider_external_paths_followed"])
+            self.assertEqual(set(p.name for p in (self.snap/"data").iterdir()),{"config.json","read.token"})
+            m.restore(self.snap,self.rest,apply=True)
+            preview=m.restore_review(self.snap,self.rest)
+            self.assertFalse(preview["config_preview"]["provider_authorization_verified"])
+            result=m.check_config(self.rest)
+            self.assertFalse(result["configuration_verified"])
+            self.assertEqual(result["status"],"local_community_metadata_checked_provider_review_required")
+            self.assertNotIn("selected-home-secret",json.dumps(result))
+            self.assertNotIn(str(provider_state),json.dumps(preview))
+            with self.assertRaisesRegex(m.MaintenanceError,"native-only"):
+                m.restore_review(self.snap,self.rest,"container")
+        self.assertEqual((provider_state/"auth.json").read_text().strip(),"synthetic-secret-never-copy")
 
     def test_ha_lite_preview_scope_stopped_and_version_pin(self):
         lite.prepare(self.root,8127,True)

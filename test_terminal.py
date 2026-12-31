@@ -37,7 +37,7 @@ class TerminalTests(unittest.TestCase):
             self.assertNotIn("\x1b",menu)
             self.assertIn("MHomeBento",menu)
     def test_terminal_real_cli_home_and_rooms(self):
-        r=self.cli("home");self.assertEqual(r.returncode,0,r.stderr);self.assertIn("MHomeBento 0.11.0",r.stdout)
+        r=self.cli("home");self.assertEqual(r.returncode,0,r.stderr);self.assertIn(f"MHomeBento {h.VERSION}",r.stdout)
         r=self.cli("rooms");self.assertEqual(r.returncode,0,r.stderr);self.assertIn("客厅",r.stdout)
     def test_terminal_exact_state_and_find(self):
         r=self.cli("--json","devices","--kind","light");self.assertEqual(r.returncode,0,r.stderr)
@@ -202,6 +202,39 @@ class TerminalTests(unittest.TestCase):
             reply["read_diagnostics"]["field_diagnostics"]=replaced
             self.assertNotIn("field_diagnostics",t.audit_record(row,reply,community=True))
 
+    def test_audit_provider_reason_basis_is_bounded_and_optional_for_old_reports(self):
+        row={"id":"x","kind":"sensor"}
+        error="property:temperature"
+        valid="property:relative-humidity"
+        counts={"provider_property_read_error":1,"valid_property_value":1}
+        def reply(reason,basis=None,valid_basis=None):
+            fields={error:{"status":"provider_property_read_error","provider_reason":reason},
+                    valid:{"status":"valid_property_value"}}
+            if basis is not None:fields[error]["provider_reason_basis"]=basis
+            if valid_basis is not None:fields[valid]["provider_reason_basis"]=valid_basis
+            return {"device":row,"read_status":"reported","physical_verification":False,"read_diagnostics":{
+                       "reason":"reported","counts":counts,"provider_failure_reasons":{reason:1},"field_diagnostics":fields}}
+        for reason,basis in [
+            ("reported_invalid_certificate","generic_code"),
+            ("reported_property_value_error","exact_named_code"),
+            ("unclassified","named_identity_mismatch"),
+            ("unclassified","generic_unclassified_code"),
+            ("unclassified",None),
+        ]:
+            out=t.audit_record(row,reply(reason,basis),community=True)
+            self.assertIn("field_diagnostics",out)
+            self.assertEqual(out["field_diagnostics"][error].get("provider_reason_basis"),basis)
+            self.assertEqual(out["provider_failure_reasons"],{reason:1})
+        for reason,basis,valid_basis in [
+            ("reported_timeout","PRIVATE RAW BASIS",None),
+            ("reported_timeout","named_identity_mismatch",None),
+            ("unclassified","generic_code",None),
+            ("unclassified","unsafe_envelope","generic_code"),
+        ]:
+            out=t.audit_record(row,reply(reason,basis,valid_basis),community=True)
+            self.assertNotIn("field_diagnostics",out)
+            self.assertNotIn("PRIVATE RAW BASIS",json.dumps(out))
+
     def test_audit_without_optional_community_module(self):
         import builtins
         original=builtins.__import__
@@ -298,10 +331,12 @@ class TerminalTests(unittest.TestCase):
                 prop("on",1,"bool"),prop("brightness",2,"int","percentage",[1,100,1]),
                 prop("color-temperature",3,"int","kelvin",[2000,7000,1])]},
             raw_sensor["did"]:{"spec_type":raw_sensor["spec_type"],"properties":[
-                prop("temperature",1,"float","celsius",[-20,60,1])]},
+                prop("temperature",1,"float","celsius",[-20,60,1]),
+                prop("relative-humidity",2,"float","percentage",[0,100,1])]},
         }
         receipts={raw_light["did"]:{"on":True,"brightness":65,"color-temperature":"<读取失败: PRIVATE ERROR>"},
-                  raw_sensor["did"]:{"temperature":24}}
+                  raw_sensor["did"]:{"temperature":24,
+                                     "relative-humidity":"<读取失败: code: -10050, message: PRIVATE ERROR>"}}
         # Drive the genuine provider generator using only synthetic directory/
         # specification/read data; no upstream session, login or network call.
         actual=object.__new__(provider_type);actual.home="synthetic-home"
@@ -326,8 +361,14 @@ class TerminalTests(unittest.TestCase):
             report=json.loads(r.stdout)
             out=matrix.aggregate([report],config)
             self.assertEqual(out["read_reason_counts"],{"reported":2})
-            self.assertEqual(out["receipt_reconciliation"]["property_receipts_total"],4)
-            self.assertEqual(out["receipt_reconciliation"]["provider_reasons_by_scope"],{"channel":{},"property":{"unclassified":1},"unattributed":{}})
+            self.assertEqual(out["receipt_reconciliation"]["property_receipts_total"],5)
+            self.assertEqual(out["receipt_reconciliation"]["provider_reasons_by_scope"],{"channel":{},"property":{"unclassified":1,"reported_invalid_certificate":1},"unattributed":{}})
+            by_id={device["id"]:device for device in report["devices"]}
+            self.assertEqual(by_id[rows[0]["id"]]["field_diagnostics"]["property:color-temperature"]["provider_reason_basis"],
+                             "malformed_or_unsupported_envelope")
+            self.assertEqual(by_id[rows[1]["id"]]["field_diagnostics"]["property:relative-humidity"],
+                             {"status":"provider_property_read_error","provider_reason":"reported_invalid_certificate",
+                              "provider_reason_basis":"generic_code"})
             self.assertEqual(out["read_failure_category_counts"],{})
             lamp=next(g for g in out["groups"] if g["kind"]=="light")
             self.assertEqual(lamp["properties"]["power_state"]["reported_typed_observation"],1)

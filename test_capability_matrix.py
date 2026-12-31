@@ -238,6 +238,37 @@ class MatrixTests(unittest.TestCase):
         sanitized["read_observation"]["attributes"]={}
         self.assertEqual(c.aggregate([page([sanitized])])["receipt_reconciliation"]["property_receipts_total"],2)
 
+    def test_failure_basis_is_independent_from_primary_reason_receipts(self):
+        row=record("private-a",status="unknown",channels={"2:1":None,"3:1":None})
+        row["read_reason"]="no_valid_value"
+        row["read_diagnostic_counts"]={"provider_channel_read_error":2}
+        row["provider_failure_reasons"]={"reported_timeout":1,"unclassified":1}
+        row["field_diagnostics"]={
+            "switch_channel:2:1":{"status":"provider_channel_read_error","provider_reason":"reported_timeout",
+                                  "provider_reason_basis":"exact_named_code"},
+            "switch_channel:3:1":{"status":"provider_channel_read_error","provider_reason":"unclassified",
+                                  "provider_reason_basis":"named_identity_mismatch"}}
+        legacy=record("private-b",status="unknown",values=False)
+        legacy["read_diagnostic_counts"]={"provider_property_read_error":1}
+        legacy["provider_failure_reasons"]={"unclassified":1}
+        p=page([row,legacy])
+        out=c.aggregate([p])
+        self.assertEqual(out["provider_failure_reason_basis_counts"],{"exact_named_code":1,"named_identity_mismatch":1})
+        self.assertEqual(out["provider_failure_reason_basis_coverage"],{"counted_provider_errors":3,"classified_basis_receipts":2,"without_basis":1})
+        group=out["groups"][0];field=group["properties"]["switch_channel:2:1"]
+        self.assertEqual(group["provider_failure_reason_basis_coverage"],out["provider_failure_reason_basis_coverage"])
+        self.assertEqual(field["field_provider_failure_reason_basis_counts"],{"exact_named_code":1})
+        self.assertEqual(field["field_provider_failure_reason_basis_coverage"],{"counted_provider_errors":1,"classified_basis_receipts":1,"without_basis":0})
+        self.assertEqual(out["receipt_reconciliation"]["provider_errors_total"],3)
+        bad=copy.deepcopy(p);bad["devices"][0]["field_diagnostics"]["switch_channel:2:1"]["provider_reason_basis"]="private raw response"
+        with self.assertRaises(c.MatrixError):c.aggregate([bad])
+        bad=copy.deepcopy(p);bad["devices"][0]["field_diagnostics"]["switch_channel:3:1"]["provider_reason_basis"]="exact_named_code"
+        with self.assertRaises(c.MatrixError):c.aggregate([bad])
+        no_basis=copy.deepcopy(p)
+        for v in no_basis["devices"][0]["field_diagnostics"].values():del v["provider_reason_basis"]
+        self.assertEqual(c.aggregate([no_basis])["provider_failure_reason_basis_coverage"],
+                         {"counted_provider_errors":3,"classified_basis_receipts":0,"without_basis":3})
+
     def test_partial_and_gaps_must_not_be_complete(self):
         a=page([record("a")],offset=0,total=3,limit=1)
         b=page([record("b")],offset=2,total=3,limit=1)
@@ -456,6 +487,149 @@ class ComparisonTests(unittest.TestCase):
         self.assertNotIn(SPEC,json.dumps(out))
 
 
+class AppParityTests(unittest.TestCase):
+    def community_fixture(self):
+        cfg={"backend":"community_cloud","allow_writes":False,"community_home_id":"PRIVATE_HOUSEHOLD",
+             "community_state_dir":"/PRIVATE_AUTH_FOLDER","devices":[]}
+        for ident,kind,category,model,slug in (
+            ("private_ac","climate","air-conditioner","xiaomi.aircondition.ac1","xiaomi-ac1"),
+            ("private_cover","cover","curtain","lumi.curtain.c1","lumi-c1"),
+            ("private_purifier","fan","air-purifier","zhimi.airpurifier.v6","zhimi-v6"),
+            ("private_vacuum","vacuum","vacuum","roborock.vacuum.s1","roborock-s1"),
+            ("private_unknown","climate","air-conditioner","xiaomi.aircondition.ac1","xiaomi-ac1"),
+        ):
+            cfg["devices"].append({"id":ident,"kind":kind,"category":category,"model":model,
+                "spec_type":f"urn:miot-spec-v2:device:{category}:0000A001:{slug}:2",
+                "community_did":"PRIVATE_DID_"+ident,"allowed_ops":[],"room":"PRIVATE_ROOM","name":"PRIVATE_NAME"})
+        rows=[
+            {"id":"private_ac","kind":"climate","status":"reported","read_reason":"reported",
+             "read_observation":{"state":"on","attributes":{"temperature":23,"target_temperature":25}},
+             "read_diagnostic_counts":{"valid_property_value":3,"provider_property_read_error":1},
+             "provider_failure_reasons":{"reported_timeout":1},
+             "field_diagnostics":{"property:on":{"status":"valid_property_value"},"property:temperature":{"status":"valid_property_value"},
+                 "property:target-temperature":{"status":"valid_property_value"},
+                 "property:relative-humidity":{"status":"provider_property_read_error","provider_reason":"reported_timeout"}}},
+            {"id":"private_cover","kind":"cover","status":"reported","read_reason":"reported",
+             # Valid old sanitized receipt without a value in this audit.
+             "read_diagnostic_counts":{"valid_property_value":1},"field_diagnostics":{"property:current-position":{"status":"valid_property_value"}}},
+            {"id":"private_purifier","kind":"fan","status":"unavailable","read_reason":"directory_reported_offline"},
+            {"id":"private_vacuum","kind":"vacuum","status":"unknown","read_reason":"no_verified_property",
+             "read_diagnostic_counts":{"missing_or_ambiguous_property":1},
+             "field_diagnostics":{"property:battery-level":{"status":"missing_or_ambiguous_property"}}},
+        ]
+        for row in rows:row.update(detected_operations=[],currently_verified_operations=[])
+        return cfg,page(rows,offset=0,total=5,limit=4)
+
+    def owner_sheet(self,p,cfg):
+        matrix,roster,_=c.app_owner_context([p],cfg)
+        sheet=c.app_worksheet(matrix,roster)
+        sheet["owner_attested_same_household_and_enrollment"]=True
+        for row in sheet["devices"]:
+            row["app_device_status"]="identity_uncertain" if row["id"]=="private_unknown" else "confirmed_same_device"
+            if row["app_device_status"]=="confirmed_same_device":
+                row["features"]={f:"visible_in_app" for f in row["features"]}
+        return sheet
+
+    def test_app_parity_partial_evidence_priority_appliances(self):
+        cfg,p=self.community_fixture()
+        with patch("community_backend.MijiaProvider",side_effect=AssertionError("no provider allowed")), \
+             patch("community_backend.public_spec_metadata",side_effect=AssertionError("no online spec allowed")), \
+             patch("mhomebento.Gateway",side_effect=AssertionError("no live gateway allowed")):
+            sheet=self.owner_sheet(p,cfg)
+            report=c.app_parity([p],cfg,sheet)
+        self.assertFalse(report["app_inventory_review_complete"])
+        self.assertIsNone(report["owner_reported_app_inventory_total"])
+        self.assertFalse(report["audit_complete_for_enrolled_scope"])
+        self.assertEqual(report["owner_app_confirmed_rows"],4)
+        self.assertEqual(report["gateway_device_status_counts"],{"reported":2,"unavailable":1,"unknown":1,"not_sampled":1})
+        by_profile={g["app_feature_profile"]:g for g in report["groups"]}
+        ac=by_profile["climate"]["features"]
+        self.assertEqual(ac["room_temperature_read"]["app_visibility_gateway_cross_counts"],
+                         {"visible_in_app":{"typed_observation_reported":1},"unreviewed":{"property_not_sampled":1}})
+        self.assertEqual(ac["humidity_read"]["gateway_evidence_counts"],{"provider_field_read_error":1,"property_not_sampled":1})
+        self.assertEqual(ac["cooling_temperature_control"]["gateway_evidence_counts"],{"backend_strictly_read_only":2})
+        self.assertEqual(ac["hvac_mode_read"]["gateway_evidence_counts"],{"read_not_implemented_in_current_community_gateway":2})
+        cover=by_profile["cover"]["features"]
+        self.assertEqual(cover["position_read"]["gateway_evidence_counts"],{"valid_receipt_without_typed_observation":1})
+        self.assertEqual(cover["position_control"]["gateway_evidence_counts"],{"control_not_implemented":1})
+        purifier=by_profile["air-purifier"]["features"]
+        self.assertEqual(purifier["pm25_read"]["gateway_evidence_counts"],{"gateway_unavailable":1})
+        vacuum=by_profile["vacuum"]["features"]
+        self.assertEqual(vacuum["battery_read"]["gateway_evidence_counts"],{"metadata_excluded_or_ambiguous":1})
+        self.assertEqual(vacuum["map_display"]["gateway_evidence_counts"],{"read_not_implemented_in_current_community_gateway":1})
+        for group in report["groups"]:
+            self.assertEqual(group["spec_version"],2)
+            for f in group["features"].values():
+                self.assertEqual(sum(f["owner_app_visibility_counts"].values()),sum(f["gateway_evidence_counts"].values()))
+                self.assertEqual(f["current_read_token_verified_control_rows"],0)
+                self.assertEqual(f["physically_verified_rows"],0)
+        serialized=json.dumps(report)
+        for private in ("private_ac","private_cover","private_purifier","private_vacuum","private_unknown",
+                        "PRIVATE_DID","PRIVATE_ROOM","PRIVATE_NAME","PRIVATE_AUTH_FOLDER","PRIVATE_HOUSEHOLD","0000A001"):
+            self.assertNotIn(private,serialized)
+        self.assertEqual(report["control_commands_sent"],0)
+        self.assertFalse(report["physical_verification"])
+
+    def test_checklist_attestation_inventory_and_adversarial_input(self):
+        cfg,p=self.community_fixture();sheet=self.owner_sheet(p,cfg)
+        for edit in (
+            lambda x:x.update(owner_attested_same_household_and_enrollment=False),
+            lambda x:x.update(app_inventory_review_complete=True), # unresolved identity
+            lambda x:x["devices"][0].update(id="PRIVATE_WRONG_DEVICE"),
+            lambda x:x["devices"][0].update(model="not.same.model"),
+            lambda x:x["devices"][0].update(spec_version=True),
+            lambda x:x["devices"][0]["features"].update(external_url="PRIVATE_TOKEN"),
+            lambda x:x["devices"][0].update(device_state="on"),
+            lambda x:x["devices"][0]["features"].update(power_read="on"),
+            lambda x:x.update(app_only_kind_counts={"private arbitrary category":1}),
+            lambda x:x.update(app_only_kind_counts={"climate":True}),
+        ):
+            bad=copy.deepcopy(sheet);edit(bad)
+            with self.assertRaises(c.MatrixError):c.app_parity([p],cfg,bad)
+        sheet["app_inventory_review_complete"]=True
+        sheet["app_only_kind_counts"]={"air_purifier":2}
+        for r in sheet["devices"]:
+            if r["id"]=="private_unknown":r["app_device_status"]="not_found_in_app"
+        report=c.app_parity([p],cfg,sheet)
+        self.assertTrue(report["app_inventory_review_complete"])
+        self.assertEqual(report["owner_reported_app_inventory_total"],6)
+        self.assertFalse(report["audit_complete_for_enrolled_scope"])
+        self.assertEqual(report["owner_app_confirmed_rows"],4)
+        stale=copy.deepcopy(cfg);stale["devices"][0]["spec_type"]=stale["devices"][0]["spec_type"].replace(":2",":3")
+        with self.assertRaises(c.MatrixError):c.app_parity([p],stale,sheet)
+        reused=copy.deepcopy(cfg);reused["devices"][0]["community_did"]="PRIVATE_NEW_DID"
+        with self.assertRaises(c.MatrixError):c.app_parity([p],reused,sheet)
+        tampered=copy.deepcopy(sheet);tampered["devices"][0]["local_binding_receipt"]="0"*64
+        with self.assertRaises(c.MatrixError):c.app_parity([p],cfg,tampered)
+        serialized=json.dumps(report)
+        self.assertNotIn(sheet["binding_salt"],serialized)
+        for row in sheet["devices"]:self.assertNotIn(row["local_binding_receipt"],serialized)
+        duplicate=copy.deepcopy(cfg);duplicate["devices"][1]["community_did"]=duplicate["devices"][0]["community_did"]
+        with self.assertRaises(c.MatrixError):c.app_parity([p],duplicate,sheet)
+
+    def test_permission_config_not_live_access_and_simulation(self):
+        cfg={"backend":"demo","allow_writes":True,"devices":[{"id":"lamp","kind":"light","allowed_ops":["power"]}]}
+        p=page([{"id":"lamp","kind":"light","status":"reported","detected_operations":["power","brightness"],
+                 "currently_verified_operations":[]}],backend="demo")
+        sheet=self.owner_sheet(p,cfg)
+        out=c.app_parity([p],cfg,sheet)
+        self.assertTrue(out["simulation"])
+        f=out["features"]
+        self.assertEqual(f["power_read"]["gateway_evidence_counts"],{"property_detail_not_audited_for_backend":1})
+        self.assertEqual(f["power_control"]["gateway_evidence_counts"],{"operation_detected_in_sample":1})
+        self.assertEqual(f["power_control"]["owner_config_permission_counts"],{"configured_allowlisted_global_writes_enabled_unverified":1})
+        self.assertEqual(f["brightness_control"]["owner_config_permission_counts"],{"not_allowlisted_in_owner_config":1})
+        self.assertEqual(f["power_control"]["current_read_token_verified_control_rows"],0)
+        self.assertFalse(out["physical_verification"])
+        cfg["allow_writes"]=False
+        with self.assertRaises(c.MatrixError):c.app_parity([p],cfg,sheet)
+        sheet=self.owner_sheet(p,cfg)
+        out=c.app_parity([p],cfg,sheet)
+        self.assertEqual(out["features"]["power_control"]["owner_config_permission_counts"],{"configured_allowlisted_global_writes_disabled":1})
+        wrong=copy.deepcopy(p);wrong["devices"][0]["currently_verified_operations"]=["power"]
+        with self.assertRaises(c.MatrixError):c.app_parity([wrong],cfg,sheet)
+
+
 class MatrixCLITests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
@@ -519,6 +693,45 @@ class MatrixCLITests(unittest.TestCase):
         if os.name!="nt":
             old.chmod(0o644)
             self.assertEqual(self.run_cli("--audit",new,"--previous-audit",old).returncode,2)
+        self.gateway.backend.set.assert_not_called()
+
+
+    def test_app_checklist_cli_private_template_and_aggregate(self):
+        fixture=AppParityTests()
+        cfg,p=fixture.community_fixture()
+        conf=self.root/"app-owner-config.json";write_private_new(conf,json.dumps(cfg))
+        audit=self.root/"app-audit.json";write_private_new(audit,json.dumps(p))
+        sheet_path=self.root/"blank-app-sheet.json"
+        result=self.run_cli("--audit",audit,"--app-owner-config",conf,"--new-app-checklist",sheet_path)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertNotIn("private_ac",result.stdout+result.stderr)
+        self.assertNotIn(str(sheet_path),result.stdout)
+        private=sheet_path.read_text(encoding="utf-8")
+        self.assertIn("private_ac",private)
+        self.assertNotIn("PRIVATE_DID",private)
+        self.assertNotIn("PRIVATE_NAME",private)
+        self.assertNotIn("PRIVATE_AUTH_FOLDER",private)
+        blank=json.loads(private)
+        self.assertNotIn(blank["binding_salt"],result.stdout+result.stderr)
+        self.assertNotIn(blank["devices"][0]["local_binding_receipt"],result.stdout+result.stderr)
+        if os.name!="nt":self.assertEqual(sheet_path.stat().st_mode&0o077,0)
+        self.assertEqual(self.run_cli("--audit",audit,"--app-owner-config",conf,"--new-app-checklist",sheet_path).returncode,2)
+        self.assertEqual(sheet_path.read_text(encoding="utf-8"),private)
+        reviewed=self.root/"reviewed-app-sheet.json"
+        write_private_new(reviewed,json.dumps(fixture.owner_sheet(p,cfg)))
+        result=self.run_cli("--audit",audit,"--app-owner-config",conf,"--app-checklist",reviewed)
+        self.assertEqual(result.returncode,1,result.stderr)
+        self.assertEqual(json.loads(result.stdout)["owner_app_confirmed_rows"],4)
+        self.assertNotIn("private_ac",result.stdout+result.stderr)
+        bad=self.root/"invalid-app-sheet.json"
+        corrupted=fixture.owner_sheet(p,cfg);corrupted["devices"][0]["features"]["PRIVATE_ARBITRARY_FIELD"]="visible_in_app"
+        write_private_new(bad,json.dumps(corrupted))
+        result=self.run_cli("--audit",audit,"--app-owner-config",conf,"--app-checklist",bad)
+        self.assertEqual(result.returncode,2)
+        self.assertNotIn("PRIVATE_ARBITRARY_FIELD",result.stdout+result.stderr)
+        if os.name!="nt":
+            reviewed.chmod(0o644)
+            self.assertEqual(self.run_cli("--audit",audit,"--app-owner-config",conf,"--app-checklist",reviewed).returncode,2)
         self.gateway.backend.set.assert_not_called()
 
     def test_cli_private_files_and_rejection_no_raw_error(self):

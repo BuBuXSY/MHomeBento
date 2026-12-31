@@ -126,7 +126,8 @@ def checked_field_diagnostics(raw,counts,reasons,kind):
     must reconcile. None denotes invalid or unrecognized payload, not success."""
     from collections import Counter
     try:
-        from community_backend import APPLIANCE_FIELDS,PROVIDER_FAILURE_REASONS
+        from community_backend import (APPLIANCE_FIELDS,PROVIDER_FAILURE_REASONS,
+                                       PROVIDER_REASON_MAPPED_BASES,PROVIDER_REASON_UNCLASSIFIED_BASES)
     except ImportError:
         return None
     if not isinstance(raw,dict) or not 1<=len(raw)<=10:return None
@@ -144,15 +145,19 @@ def checked_field_diagnostics(raw,counts,reasons,kind):
         status=entry.get("status")
         statuses=CHANNEL_DIAGNOSTICS if channel else GENERIC_PROPERTY_DIAGNOSTICS if field in receipt_fields else PROPERTY_DIAGNOSTICS
         if not isinstance(status,str) or status not in statuses:return None
-        if set(entry)-{"status","detail","provider_reason"}:return None
+        if set(entry)-{"status","detail","provider_reason","provider_reason_basis"}:return None
         if "detail" in entry:
             detail=entry["detail"]
             if field in receipt_fields or not isinstance(detail,str) or detail not in FIELD_DETAIL.get(status,set()):return None
         if status in PROVIDER_ERROR_FIELDS:
             reason=entry.get("provider_reason")
             if not isinstance(reason,str) or reason not in PROVIDER_FAILURE_REASONS:return None
+            if "provider_reason_basis" in entry:
+                basis=entry["provider_reason_basis"]
+                allowed=PROVIDER_REASON_UNCLASSIFIED_BASES if reason=="unclassified" else PROVIDER_REASON_MAPPED_BASES
+                if not isinstance(basis,str) or basis not in allowed:return None
             actual_reasons[reason]+=1
-        elif "provider_reason" in entry:return None
+        elif "provider_reason" in entry or "provider_reason_basis" in entry:return None
         actual[status]+=1
     if dict(actual)!={k:v for k,v in counts.items() if v} or dict(actual_reasons)!=reasons:return None
     return raw
@@ -391,6 +396,11 @@ def pretty_audit(report):
                 "reported_property_unreadable":"上游属性不可读","reported_timeout":"上游超时",
                 "reported_permission_denied":"上游权限不足","reported_authorization_error":"上游授权异常",
                 "reported_service_unavailable":"上游服务不可用","reported_device_state_restriction":"上游状态限制",
+                "reported_invalid_request_parameters":"上游报告请求参数无效",
+                "reported_insufficient_resources":"上游报告资源不足","reported_internal_error":"上游报告内部错误",
+                "reported_invalid_message_format":"上游报告消息格式无效","reported_invalid_certificate":"上游报告证书无效",
+                "reported_feature_unavailable":"上游报告功能不可用","reported_invalid_id":"上游报告 ID 无效",
+                "reported_property_value_error":"上游报告属性值错误",
                 "unclassified":"原因未分类"}
         reasons=report["provider_failure_reason_totals"]
         lines.append("  🧭 上游错误原因（属性次数，非设备状态确认）：")

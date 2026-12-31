@@ -14,6 +14,7 @@ import re
 import subprocess
 import threading
 import time
+import unicodedata
 from pathlib import Path
 
 from private_files import verify_private
@@ -201,32 +202,78 @@ PROVIDER_FAILURE_CODES = {
     -704010000: "reported_authorization_error",
     -10001: "reported_service_unavailable",
     -704053100: "reported_device_state_restriction",
+    # Verified against the pinned provider's published error code table and
+    # XiaoMi's corresponding MIoT error messages. Deliberately omit codes
+    # reporting unknown causes and write/action/event/subscribe-only errors.
+    -10002: "reported_invalid_request_parameters",
+    -10003: "reported_insufficient_resources",
+    -10004: "reported_internal_error",
+    -10040: "reported_invalid_message_format",
+    -10050: "reported_invalid_certificate",
+    -704040999: "reported_feature_unavailable",
+    -704220008: "reported_invalid_id",
+    -704220043: "reported_property_value_error",
+    -706012043: "reported_property_value_error",
 }
 PROVIDER_FAILURE_REASONS = frozenset(PROVIDER_FAILURE_CODES.values()) | {"unclassified"}
 
-def classify_provider_failure(value, name, key):
-    """Decode only a bounded recognized upstream read-error envelope.
+# A basis describes the recognized evidence shape, never a second failure or
+# a cause. Unclassified remains unclassified even when a code was present.
+PROVIDER_REASON_MAPPED_BASES=frozenset({"exact_named_code","generic_code"})
+PROVIDER_REASON_UNCLASSIFIED_BASES=frozenset({
+    "exact_named_unclassified_code","generic_unclassified_code",
+    "named_identity_mismatch","malformed_or_unsupported_envelope",
+    "unsafe_envelope","binding_unavailable",
+})
+PROVIDER_REASON_BASES=PROVIDER_REASON_MAPPED_BASES | PROVIDER_REASON_UNCLASSIFIED_BASES
+_PROVIDER_CODE_SUFFIX=re.compile(r"(0|-?[1-9][0-9]{0,8}), message: [^<>]{1,160}>")
+_PROVIDER_NAMED_SHAPE=re.compile(
+    r"<读取失败: 获取设备 '[^<>]{1,120}' 的属性 '[^<>]{1,120}' 时失败, code: "
+    r"(?:0|-?[1-9][0-9]{0,8}), message: [^<>]{1,160}>"
+)
 
-    The device label is verified in memory against the fresh directory to
-    prevent interpreting a different property's or device's error. Unknown
-    formats/codes stay unclassified. Never export the label, code text or message.
+
+def _unsafe_provider_text(value):
+    return any(unicodedata.category(c) in {"Cc","Cf","Cs"} for c in value)
+
+
+def classify_provider_failure_evidence(value,name,key):
+    """Bounded exact error envelope -> (reported reason, evidence basis).
+
+    Never output the raw numerical code, provider message or names. A
+    canonical integer in the documented shape does not establish its meaning
+    unless allowlisted, and never authenticates the provider's root cause.
     """
-    if not isinstance(value,str) or len(value)>512 or any(ord(c)<32 or 127<=ord(c)<=159 for c in value):
-        return "unclassified"
-    if not isinstance(name,str) or not isinstance(key,str):
-        return "unclassified"
+    if not isinstance(value,str):
+        return "unclassified","malformed_or_unsupported_envelope"
+    if len(value)>512 or _unsafe_provider_text(value):
+        return "unclassified","unsafe_envelope"
+    if (not isinstance(name,str) or not 1<=len(name)<=120 or _unsafe_provider_text(name) or
+            not isinstance(key,str) or not 1<=len(key)<=120 or _unsafe_provider_text(key)):
+        return "unclassified","binding_unavailable"
     prefix=f"<读取失败: 获取设备 '{name}' 的属性 '{key}' 时失败, code: "
     generic="<读取失败: code: "
     if value.startswith(prefix):
-        suffix=value[len(prefix):]
-    elif value.startswith(generic):
-        # A request/API error may not mention device/property; report only
-        # its provider-supplied code in the context of the requested key.
-        suffix=value[len(generic):]
-    else:
-        return "unclassified"
-    match=re.fullmatch(r"(-[0-9]{1,9}), message: [^<>]{1,160}>",suffix)
-    return PROVIDER_FAILURE_CODES.get(int(match[1]),"unclassified") if match else "unclassified"
+        match=_PROVIDER_CODE_SUFFIX.fullmatch(value[len(prefix):])
+        if not match:return "unclassified","malformed_or_unsupported_envelope"
+        reason=PROVIDER_FAILURE_CODES.get(int(match[1]),"unclassified")
+        return reason,"exact_named_code" if reason!="unclassified" else "exact_named_unclassified_code"
+    if value.startswith(generic):
+        # API-level errors carry no device/property label. Only classify the
+        # code in this exact requested receipt context, not global account state.
+        match=_PROVIDER_CODE_SUFFIX.fullmatch(value[len(generic):])
+        if not match:return "unclassified","malformed_or_unsupported_envelope"
+        reason=PROVIDER_FAILURE_CODES.get(int(match[1]),"unclassified")
+        return reason,"generic_code" if reason!="unclassified" else "generic_unclassified_code"
+    if _PROVIDER_NAMED_SHAPE.fullmatch(value):
+        # The documented envelope exists but the named binding differs.
+        return "unclassified","named_identity_mismatch"
+    return "unclassified","malformed_or_unsupported_envelope"
+
+
+def classify_provider_failure(value,name,key):
+    """Reason-only compatibility helper."""
+    return classify_provider_failure_evidence(value,name,key)[0]
 
 
 def channel_receipt(props,alias,name):
@@ -240,7 +287,8 @@ def channel_receipt(props,alias,name):
     else:status="invalid_channel_value"
     observation={"status":status}
     if status=="provider_channel_read_error":
-        observation["provider_reason"]=classify_provider_failure(value,name,alias)
+        reason,basis=classify_provider_failure_evidence(value,name,alias)
+        observation.update(provider_reason=reason,provider_reason_basis=basis)
     return observation
 
 
@@ -251,6 +299,8 @@ def switch_compare_arm(fields):
         "channel_receipt_counts":dict(sorted(Counter(x["status"] for x in fields.values()).items())),
         "provider_failure_reasons":dict(sorted(Counter(x["provider_reason"] for x in fields.values()
                                                        if "provider_reason" in x).items())),
+        "provider_reason_basis_counts":dict(sorted(Counter(x["provider_reason_basis"] for x in fields.values()
+                                                            if "provider_reason_basis" in x).items())),
         "sampled_channels":len(fields),
     }
 
@@ -258,8 +308,22 @@ def switch_compare_arm(fields):
 # Authorization or explicit service refusal is not a basis for a second
 # request shape. A compare command is never a permission workaround.
 SWITCH_COMPARE_STOP_REASONS=frozenset({
-    "reported_authorization_error","reported_permission_denied","reported_service_unavailable"
+    "reported_authorization_error","reported_permission_denied","reported_service_unavailable",
 })
+SWITCH_COMPARE_ADDITIONAL_STOP_REASONS=frozenset({
+    "reported_invalid_certificate","reported_insufficient_resources","reported_feature_unavailable",
+    "reported_invalid_request_parameters","reported_invalid_message_format","reported_invalid_id",
+    "reported_property_value_error","reported_internal_error",
+})
+
+
+def switch_compare_stop_reason(fields):
+    reasons={x.get("provider_reason") for x in fields}
+    if reasons & SWITCH_COMPARE_STOP_REASONS:
+        return "provider_reported_permission_or_service_failure"
+    if reasons & SWITCH_COMPARE_ADDITIONAL_STOP_REASONS:
+        return "provider_reported_request_or_service_restriction"
+    return None
 
 
 def record_value_diagnostic(props,key,valid,counts,reasons,name):
@@ -267,9 +331,9 @@ def record_value_diagnostic(props,key,valid,counts,reasons,name):
     counts[status]+=1
     observation={"status":status}
     if status=="provider_property_read_error":
-        reason=classify_provider_failure(props[key],name,key)
+        reason,basis=classify_provider_failure_evidence(props[key],name,key)
         reasons[reason]+=1
-        observation["provider_reason"]=reason
+        observation.update(provider_reason=reason,provider_reason_basis=basis)
     return observation
 
 
@@ -725,8 +789,8 @@ class MijiaProvider:
         grouped={f"switch_channel:{sid}:{pid}":channel_receipt(props,alias,matched["name"])
                  for alias,(sid,pid) in channels.items()}
         report["arms"]["grouped"]=switch_compare_arm(grouped)
-        if any(x.get("provider_reason") in SWITCH_COMPARE_STOP_REASONS for x in grouped.values()):
-            return stop("provider_reported_permission_or_service_failure")
+        restriction=switch_compare_stop_reason(grouped.values())
+        if restriction:return stop(restriction)
 
         # Arm 2: repeat identity/online/spec checks immediately before
         # each individual request. At most 4 property calls + 4 directory
@@ -744,9 +808,10 @@ class MijiaProvider:
             sid,pid=channels[alias]
             outcome=channel_receipt(props,alias,next_matched["name"])
             individual[f"switch_channel:{sid}:{pid}"]=outcome
-            if outcome.get("provider_reason") in SWITCH_COMPARE_STOP_REASONS:
+            restriction=switch_compare_stop_reason([outcome])
+            if restriction:
                 report["arms"]["individual"]=switch_compare_arm(individual)
-                return stop("provider_reported_permission_or_service_failure")
+                return stop(restriction)
         report["arms"]["individual"]=switch_compare_arm(individual)
 
         # Compare receipt quality, not the private returned Boolean values.
@@ -759,7 +824,8 @@ class MijiaProvider:
             key=("valid_in_both" if gx and iy else "grouped_only_valid" if gx else
                  "individual_only_valid" if iy else "neither_valid")
             comparison[key]+=1
-            comparison["same_status_and_reason"]+=int(x==y)
+            comparison["same_status_and_reason"]+=int(
+                x["status"]==y["status"] and x.get("provider_reason")==y.get("provider_reason"))
         report.update(status="complete",reason="comparison_complete",comparison_complete=True,comparison=comparison)
         return report
 

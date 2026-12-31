@@ -7,6 +7,7 @@ forward arbitrary MCP methods, writes, redirects, login, or credentials in outpu
 import argparse
 import json
 import sys
+from http.client import HTTPException
 from pathlib import Path
 from urllib import request, parse, error
 from mhomebento import NoRedirect, Rejected, secret_file, VERSIONS, VERSION
@@ -36,24 +37,36 @@ class ReadLink:
         self.nonce=0
         self.info=None
         self.available={}
+    def _request_progress(self,message,phase):
+        """Optional local evidence hook; never emits a message, payload, or credential."""
+        pass
     def send(self,message):
+        self._request_progress(message,"request_preparing")
         header={"Authorization":"Bearer "+self.token,"Content-Type":"application/json",
                 "Accept":"application/json, text/event-stream","MCP-Protocol-Version":self.protocol}
         data=json.dumps(message,ensure_ascii=False,allow_nan=False).encode()
         if len(data)>MAX_LINE:raise LinkError("MCP request exceeds limit")
         try:
-            with self.opener.open(request.Request(self.url,data=data,headers=header),timeout=50) as response:
+            req=request.Request(self.url,data=data,headers=header)
+            # Only this boundary establishes that transport may have attempted
+            # the request. A local failure before it is different from any
+            # socket/HTTP/response fault after it, even a connection refusal.
+            self._request_progress(message,"transport_open_started")
+            with self.opener.open(req,timeout=50) as response:
+                self._request_progress(message,"http_response_started")
                 if response.status==202 and "id" not in message:return None
                 if response.headers.get_content_type()!="application/json":raise LinkError("Endpoint must return JSON Streamable HTTP; SSE responses are not supported")
                 raw=response.read(MAX_REPLY+1)
                 if len(raw)>MAX_REPLY:raise LinkError("MCP reply exceeds limit")
                 obj=json.loads(raw)
         except error.HTTPError as ex:
+            self._request_progress(message,"http_error_response_received")
             msg={401:"Read token not accepted",403:"Host, Origin or private proxy authorization rejected",404:"MCP endpoint not found",405:"MCP POST not supported"}.get(ex.code,"MCP HTTP request failed")
             raise LinkError(msg) from None
-        except (OSError,ValueError):raise LinkError("MCP connection/TLS/JSON failure; check routing and service") from None
+        except (OSError,ValueError,HTTPException):raise LinkError("MCP connection/TLS/JSON failure; check routing and service") from None
         if not isinstance(obj,dict) or obj.get("jsonrpc")!="2.0" or obj.get("id")!=message.get("id"):
             raise LinkError("Invalid MCP JSON-RPC response")
+        self._request_progress(message,"rpc_envelope_received")
         return obj
     def rpc(self,method,params=None):
         self.nonce+=1

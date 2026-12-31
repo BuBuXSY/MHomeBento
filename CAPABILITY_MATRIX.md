@@ -80,6 +80,20 @@ full Mi Home App enrollment.
   provider read errors and match supplied page totals. No raw provider text is
   accepted. These are not additional errors or additional devices. Older audit
   pages without reason fields remain usable.
+- `provider_failure_reason_basis_counts` is a separate finite histogram
+  of the classification evidence, never an extra provider error or inferred
+  cause. `exact_named_code` / `generic_code` distinguish accepted envelope
+  shapes carrying recognized public error codes; `exact_named_unclassified_code`
+  and `generic_unclassified_code` retain unclassified public-code shape only.
+  `named_identity_mismatch`, `malformed_or_unsupported_envelope`,
+  `unsafe_envelope` and `binding_unavailable` deliberately contain no
+  raw code, message, provider name or property alias.
+  `provider_failure_reason_basis_coverage` reconciles classified basis
+  receipts plus `without_basis` with counted provider errors. Missing basis
+  is unknown/legacy evidence, **not** a new inferred failure reason.
+  Where exact field diagnostics carry basis evidence, the same counts and
+  coverage are available per field, per group and overall. Existing primary
+  reason totals and channel/property/unattributed attribution remain separate.
 - `gateway_candidate`: category/kind allowlist considers this property; it
   does not prove the model declares it. `declared_model_support` is unknown
   from these audit inputs. New static fields follow the actual backend
@@ -272,13 +286,148 @@ not a refusal. Exit 2 means invalid/unreadable/inconsistent input. The
 All results remain aggregate-only but model/spec information and small cohort
 counts can reveal what the household owns; review before sharing publicly.
 
+## 📱 米家 App 人工对账 / Owner-operated App feature reconciliation
+
+This optional offline workflow compares one existing owner-private audit
+sweep and its exact owner-wide enrollment configuration with a manually
+reviewed **feature visibility** checklist. It is useful for identifying
+App features that the current gateway does not map or did not successfully
+observe, particularly for AC units, curtains, air purifiers and vacuums.
+Do not sign into an account via this tool, read raw device data from the App,
+press control buttons, or ask an AI to manipulate the device for this exercise.
+The owner manually opens the normal App UI and checks whether the listed
+feature exists. No current temperature, battery value, power state, room
+name, screenshot, token or arbitrary notes should be recorded.
+
+### 1. 创建本地私有清单 / Create a blank private worksheet
+
+Use the already captured pages from one sweep and the matching original
+owner configuration. Choose an **existing private directory** (POSIX 0700 /
+owner-only NTFS ACL on Windows). The new worksheet uses only local enrollment
+IDs, fixed feature labels, public-looking community model/specification
+version when verified by the configured metadata, and blank review states.
+It does not include raw DIDs, credentials, values, names or rooms.
+The file is created exclusively; an existing file is never overwritten.
+Its own private salted enrollment receipts bind exact configured identity
+metadata (selected home for community, local device target, model/spec,
+kind/category, applicable registry binding, and configured grant state).
+These are stale-input consistency receipts—not authentication or proof
+of actual device identity. Keep both local IDs and receipts private;
+neither the receipt, salt, target nor ID is printed or exported.
+If the enrollment, owner grants, or selected gateway configuration changes,
+regenerate a new worksheet instead of editing the receipt or reusing old
+audit evidence.
+
+```sh
+python3 capability_matrix.py \
+  --audit /absolute/private/current/page0.json \
+  --audit /absolute/private/current/page5.json \
+  --app-owner-config /absolute/private/current/config.json \
+  --new-app-checklist /absolute/private/current/app-checklist.json
+```
+
+The only stdout result is an aggregate template-created confirmation.
+The same config and read-only audit must be selected for the completed review.
+Scoped/mismatched enrollment counts, ambiguous duplicate bindings, and
+unexpected fields are refused. Partial audit pages of the exact owner roster
+remain usable; unsampled devices stay explicitly unsampled. Simulation
+fixtures are labeled simulation, not real household evidence.
+
+### 2. 仅人工核对可见功能 / Review visibility, not device values or commands
+
+Edit the worksheet **privately** using the fixed choices:
+
+- Set `owner_attested_same_household_and_enrollment` to true only if the
+  owner confirms the selected App household/credential and enrolled-device
+  scope genuinely correspond to the saved audit and configuration.
+  Do not infer matching identity from similar names, model labels or room.
+- For each local enrollment ID, choose `app_device_status` from:
+  `confirmed_same_device` (owner has positively matched the App device),
+  `not_found_in_app` (owner looked but did not see that exact device),
+  `identity_uncertain` or `unreviewed`. If unsure, keep it uncertain.
+- Only for a `confirmed_same_device` row, replace each fixed feature's
+  `unreviewed` with `visible_in_app` or `not_seen_in_app` after looking.
+  Leave anything ambiguous unreviewed. "Not seen" is not a hardware
+  unsupported claim. Feature names are review prompts, not proof of
+  manufacturer support or the equivalence of App modes, ranges, units,
+  discrete levels and numerical controls. In particular cooling temperature
+  is not arbitrary HVAC control, and percentage fan-speed is not a mode
+  or discrete fan-level mapping.
+- Optional `app_only_kind_counts` records positive manual counts of App
+  entries not enrolled in this gateway, by approved gateway kind (e.g.
+  `"vacuum":1` or `"air_purifier":2`; use `"unknown"` when unsure). Do not
+  add names/models/IDs or count a device again merely because its identity is
+  uncertain. Set `app_inventory_review_complete` true **only** after the
+  entire selected App inventory was manually reconciled with all enrolled
+  rows, all enrolled identities are either confirmed or not found,
+  and all App-only entries counted. An empty App-only map means zero only
+  under that explicit completion attestation. Incomplete inventory is
+  unknown, not a reported deficiency.
+- Do not alter the schema, identity metadata, salt, local binding receipts
+  or feature keys. The tool refuses unrecognized free-form fields/statuses.
+  Neither an App-visible feature nor a config grant proves actual control.
+
+### 3. 生成匿名对账结果 / Aggregate the completed worksheet
+
+```sh
+python3 capability_matrix.py \
+  --audit /absolute/private/current/page0.json \
+  --audit /absolute/private/current/page5.json \
+  --app-owner-config /absolute/private/current/config.json \
+  --app-checklist /absolute/private/current/app-checklist.json
+```
+
+The report contains anonymous groups by configured kind and, where
+validated, community category/model/specification version, plus the
+selected feature profile. The `device_status_cross_counts` and each
+`app_visibility_gateway_cross_counts` keep owner App evidence separate
+from the gateway audit, rather than asserting that two independent counts
+refer to the same device. Exact local IDs are joined only within the
+owner-attested roster and validated worksheet binding. Reported gateway
+data is **the captured sample**, not live refreshed state.
+
+Read evidence distinguishes typed observations, partial typed observations,
+valid receipt without retained typed sample, metadata exclusions and checked
+public-spec absence, provider errors, unavailable, unknown, unsampled,
+and unimplemented community read mapping. For non-community backends the
+current audit does not capture property values, so it honestly reports
+`property_detail_not_audited_for_backend` rather than treating a detected
+operation as readback. An unsupported gateway route does not prove an
+unsupported product.
+
+Control evidence distinguishes detected, not detected, not sampled, unknown
+or unavailable, unimplemented operation, and strictly read-only backend.
+The separate `owner_config_permission_counts` reflects configured operation
+allowlist and global writes state, not a newly granted permission or
+effective credential access. The read-only audit never verified a control
+credential: `current_read_token_verified_control_rows` and
+`physically_verified_rows` are always zero. No actual action or permission
+change occurs. To test safe physical control later, use a separately
+authorized and specifically supported owner-operated procedure; do not run
+anything from this comparison report.
+
+A complete inventory total is emitted only under the explicit owner review
+attestation. Neither App-only counts, unreviewed features, unknown reads nor
+unimplemented routes are automatically a project defect. Incomplete
+audit/owner review produces exit 1 (usable partial evidence); exit 0 means
+the recorded inventory review, enrolled audit coverage and confirmed-device
+feature review are complete—not that capabilities agree or physical control
+passed. Exit 2 means refused input. Creating a blank worksheet successfully
+returns 0. Use these flags separately from the two-sweep comparison and
+provider coverage snapshot options. The aggregate still includes anonymous
+model/feature/inventory counts that may reveal what a household owns; review
+before sharing. Never share the worksheet or source audit/config files.
+
 ## 🧪 本地测试 / Verification
 
 `python -m unittest -v test_capability_matrix` exercises real demo HTTP MCP
 `mhome.py audit` -> private JSON -> matrix CLI, private input rejection,
 deduplication, pagination gaps, model mismatch omission, typed states,
 unreported values, failed-link/whole-read category reconciliation, finite
-ordinary property receipt labels, independent sweep/partial coverage comparisons,
+ordinary property receipt labels, separate reason basis receipt counts,
+private owner App visibility worksheet / offline aggregate CLI, supported
+appliance profiles, stale/ambiguous identity and partial review refusal checks,
+independent sweep/partial coverage comparisons,
 owner-attested exact sampled transitions, unresolved field omissions,
 adversarial identity/scope/reason rejection, and role/physical-verification
 boundaries. No real Xiaomi

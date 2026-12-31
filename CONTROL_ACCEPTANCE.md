@@ -117,7 +117,8 @@ stdout 输出固定字段的 JSON：设备类别、后端、请求电源状态�
 | `preview_ready` | Read-only readiness, no power request |
 | `already_in_requested_state` | No meaningful transition to test, no request |
 | `preflight_refused` / `owner_baseline_unverified` / `cancelled` | No request attempted |
-| `dispatch_uncertain` | A request may have been dispatched; do not retry |
+| `dispatch_not_started` | Local client evidence shows the write never reached the transport-open call; no request sent by this pilot |
+| `dispatch_uncertain` | Write transport may have been attempted, but exact outcome not verified; do not retry |
 | `gateway_readback_unverified` | Receipt or fresh gateway state failed to match; no retry |
 | `owner_observation_unverified` | Gateway readback alone; owner comparison unverified |
 | `owner_observed_match` | Owner-reported physical/App observations match the exact request and gateway evidence |
@@ -138,6 +139,57 @@ verification remains pending until an appliance owner performs the above field
 comparison for that exact device and supported operation. It proves neither
 every model nor every capability of Mi Home.
 
+## 5. 控制故障阶段 / Local dispatch evidence
+
+电源与数值验收均追加固定枚举 `dispatch_stage` 及布尔字段（保留原回执格式和
+`command_dispatch` 语义）。这是本次客户端内存中真实观察到的执行阶段，
+不是分析设备日志或预测命令是否到达。预检读查询、握手和控制后读回不会覆盖
+单次 `set_device` 发送阶段。不创建持久日志，不记录请求 ID、URL、设备标识、
+令牌、原始请求/响应或异常文字。不自动重试，即使确认本次没有开始发送。
+
+| `dispatch_stage` | Evidence |
+|---|---|
+| `not_started` | This pilot never prepared a write request; e.g. preview, refused/cancelled preflight |
+| `request_preparing` | Local write request preparation started, but transport-open invocation did not start |
+| `transport_open_started` | Transport invocation started; any connection or TLS failure is **possibly attempted**, not proof of non-execution |
+| `http_response_started` | HTTP response handling began, but exact write receipt could not be verified |
+| `http_error_response_received` | HTTP error response observed; not sufficient to prove appliance non-execution |
+| `rpc_envelope_received` | Matching JSON-RPC envelope received, but no exact decoded write receipt yet |
+| `exact_receipt_received` | Exact enrolled target receipt decoded; not necessarily matched, and fresh readback may have failed |
+| `fresh_gateway_readback_matches` | Command receipt and separate fresh gateway readback both matched; physical verification remains separate |
+
+`owner_confirmation_received` 只表示用户输入了 YES；`final_preflight_passed`
+表示确认后的精确身份、当前状态/值及能力检查通过；`gateway_fresh_readback_matches`
+表示已取得匹配回执且独立新读回一致。YES 或预检通过**不表示已经发出**命令。
+只有本次客户端的 write transport 入口未被调用才可报告 `not_attempted`；
+本地构建请求失败可返回 `dispatch_not_started`。只要调用了该入口，即使连接拒绝、
+HTTP 错误、JSON-RPC 拒绝、缺失服务端记录或设备值未变化，也不能据此判定从未发送、
+从未执行，必须保留 `possibly_attempted`，不要自动重发、反向操作或恢复。
+若取得精确回执但后续读取不一致，保留 `receipt_received` 并报告未核实。
+任何旧版不确定回执都不能通过本更新事后重新定性；如果仍需测试，先由所有者
+重新核对实际状态和环境并独立确认新的单次操作，不沿用此前确认。
+
+若只需向维护者提供匿名故障信息，请仅分享 `status`、`command_dispatch`、
+`dispatch_stage` 和上述三个布尔字段（以及 `simulation`），不要分享完整终端记录、
+真实设置值、设备名称、地址、标识或凭证。不额外落盘或自动上传任何审计信息。
+
+The additive client-side phase field and three booleans are observations of
+this one pilot, not device logs. Owner confirmation and fresh preflight
+success do not imply that a write was sent. Only a recorded failure before
+invoking the HTTP transport can be classified as not attempted by this
+client. After that invocation, even a refusal, transport fault, error response,
+missing gateway log or unchanged device state cannot prove that the write was
+not sent or executed. A decoded exact receipt is also distinct from the
+separate fresh gateway readback; both can match without independent physical
+verification. `untracked` is reserved for a link lacking this local observer;
+it never upgrades an uncertain attempt into proven non-dispatch. The pilot
+forbids a second write attempt within the same run, does not auto-retry or
+restore, and cannot retrospectively reclassify an earlier uncertain receipt.
+For anonymous troubleshooting, share only the fixed status/phase and Boolean
+fields listed above, not actual requested/observed values or terminal logs.
+No additional audit file, telemetry, private identity, request payload or
+credential is retained or transmitted by this feature.
+
 ## 🧪 Local verification
 
 `python3 -m unittest -v test_control_acceptance` verifies the actual loopback demo
@@ -145,5 +197,8 @@ transport and CLI preview, POSIX PTY demo single-operation flow, pipe refusal, r
 token refusal, wrong device/backend refusal, cancellation, state drift,
 uncertain/mismatched response with no repeat, and synthetic owner reporting.
 Also exercises verified typed percentage/Kelvin values, invalid unit/step/readbacks, already-off refusal, setting changes during confirmation, real CLI numeric preview and POSIX PTY demo brightness, fan percentage and Kelvin settings after ordinary demo power-on, and owner App mismatch cases.
-No real MIoT devices, HA household accounts, cloud credentials or physical appliances
+Also injects local request-build failure, transport-open failure without any observed server invocation,
+HTTP error, partial response loss after a simulated action, JSON-RPC tool rejection and failed fresh
+readback, with one-attempt/no-repeat assertions and privacy-safe phase receipts. No real MIoT devices,
+HA household accounts, cloud credentials or physical appliances
 were accessed.

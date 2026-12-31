@@ -281,7 +281,8 @@ class CommunityTests(unittest.TestCase):
         diag=r["read_diagnostics"]
         self.assertEqual(diag["counts"]["provider_property_read_error"],1)
         self.assertEqual(diag["field_diagnostics"],{
-            "property:on":{"status":"provider_property_read_error","provider_reason":"unclassified"},
+            "property:on":{"status":"provider_property_read_error","provider_reason":"unclassified",
+                           "provider_reason_basis":"malformed_or_unsupported_envelope"},
             "property:brightness":{"status":"missing_or_ambiguous_property"},
             "property:color-temperature":{"status":"missing_or_ambiguous_property"}})
         self.assertNotIn("private token",json.dumps(r))
@@ -302,7 +303,8 @@ class CommunityTests(unittest.TestCase):
         self.assertEqual(r["state"],"on")
         self.assertEqual(diag["field_diagnostics"],{
             "property:on":{"status":"valid_property_value"},
-            "property:temperature":{"status":"provider_property_read_error","provider_reason":"reported_timeout"},
+            "property:temperature":{"status":"provider_property_read_error","provider_reason":"reported_timeout",
+                                    "provider_reason_basis":"generic_code"},
             "property:target-temperature":{"status":"null_property_value"},
             "property:relative-humidity":{"status":"missing_or_ambiguous_property"}})
         self.assertEqual(Counter(x["status"] for x in diag["field_diagnostics"].values()),diag["counts"])
@@ -333,6 +335,53 @@ class CommunityTests(unittest.TestCase):
                           "<读取失败: code: -704042011, message: "+"X"*512+">"):
             self.assertEqual(classify_provider_failure(arbitrary,label,"on-2"),"unclassified")
         self.assertEqual(classify_provider_failure("<读取失败: code: -10005, message: PRIVATE>",label,"on-2"),"reported_permission_denied")
+
+    def test_documented_read_code_categories_with_bounded_evidence_bases(self):
+        from community_backend import classify_provider_failure_evidence,PROVIDER_REASON_BASES
+        name="PRIVATE DEVICE"
+        key="temperature"
+        known={
+            -10002:"reported_invalid_request_parameters",
+            -10003:"reported_insufficient_resources",
+            -10004:"reported_internal_error",
+            -10040:"reported_invalid_message_format",
+            -10050:"reported_invalid_certificate",
+            -704040999:"reported_feature_unavailable",
+            -704220008:"reported_invalid_id",
+            -704220043:"reported_property_value_error",
+            -706012043:"reported_property_value_error",
+        }
+        for code,reason in known.items():
+            generic=f"<读取失败: code: {code}, message: PRIVATE>"
+            exact=f"<读取失败: 获取设备 '{name}' 的属性 '{key}' 时失败, code: {code}, message: PRIVATE>"
+            self.assertEqual(classify_provider_failure_evidence(generic,name,key),(reason,"generic_code"))
+            self.assertEqual(classify_provider_failure_evidence(exact,name,key),(reason,"exact_named_code"))
+            self.assertEqual(classify_provider_failure_evidence(exact,name,"humidity"),("unclassified","named_identity_mismatch"))
+            self.assertEqual(classify_provider_failure_evidence(exact,"WRONG",key),("unclassified","named_identity_mismatch"))
+        # The explicit unknown, write/action-only and positive codes do not
+        # silently become a cause. In particular HTTP-looking 401 in a raw
+        # provider text/code envelope is not authenticated HTTP status.
+        for code in (-10000,-987654321,-704030023,-704220035,401,0,-1):
+            generic=f"<读取失败: code: {code}, message: PRIVATE>"
+            exact=f"<读取失败: 获取设备 '{name}' 的属性 '{key}' 时失败, code: {code}, message: PRIVATE>"
+            self.assertEqual(classify_provider_failure_evidence(generic,name,key),("unclassified","generic_unclassified_code"))
+            self.assertEqual(classify_provider_failure_evidence(exact,name,key),("unclassified","exact_named_unclassified_code"))
+        cases=[
+            ("<读取失败: code: -010006, message: PRIVATE>","malformed_or_unsupported_envelope"),
+            ("<读取失败: code: +10006, message: PRIVATE>","malformed_or_unsupported_envelope"),
+            ("<读取失败: code: -10006, message: private><payload>","malformed_or_unsupported_envelope"),
+            ("<读取失败: secret timeout PRIVATE>","malformed_or_unsupported_envelope"),
+            ("<读取失败: code: -10006, message: PRIVATE\n>","unsafe_envelope"),
+            ("<读取失败: code: -10006, message: PRIVATE\u202e>","unsafe_envelope"),
+            ("<读取失败: code: -10006, message: "+"X"*512+">","unsafe_envelope"),
+        ]
+        for value,basis in cases:
+            result=classify_provider_failure_evidence(value,name,key)
+            self.assertEqual(result,("unclassified",basis))
+            self.assertIn(result[1],PROVIDER_REASON_BASES)
+            self.assertNotIn("PRIVATE",str(result))
+        self.assertEqual(classify_provider_failure_evidence("<读取失败: code: -10006, message: X>",
+                         None,key),("unclassified","binding_unavailable"))
 
     def test_multichannel_provider_reports_not_physical_state(self):
         row=dict(LIGHT,name="Private apartment",spec_type="urn:miot-spec-v2:device:switch:0000A003:yoohoo-bln32:1:0000C809")
@@ -463,7 +512,8 @@ class CommunityTests(unittest.TestCase):
         self.assertEqual(result["read_diagnostics"]["counts"]["null_channel_value"],1)
         self.assertEqual(result["read_diagnostics"]["counts"]["missing_channel_value"],1)
         self.assertEqual(result["read_diagnostics"]["field_diagnostics"],{
-            "switch_channel:2:1":{"status":"provider_channel_read_error","provider_reason":"unclassified"},
+            "switch_channel:2:1":{"status":"provider_channel_read_error","provider_reason":"unclassified",
+                                 "provider_reason_basis":"malformed_or_unsupported_envelope"},
             "switch_channel:3:1":{"status":"null_channel_value"},
             "switch_channel:4:1":{"status":"missing_channel_value"}})
         self.assertNotIn("PRIVATE DEVICE DETAIL",json.dumps(result))
@@ -503,6 +553,8 @@ class CommunityTests(unittest.TestCase):
         self.assertEqual(report["provider_property_requests"],{"grouped":1,"individual":3})
         self.assertEqual(report["arms"]["grouped"]["provider_failure_reasons"],
                          {"reported_timeout":1,"reported_device_offline":1,"unclassified":1})
+        self.assertEqual(report["arms"]["grouped"]["provider_reason_basis_counts"],
+                         {"generic_code":2,"generic_unclassified_code":1})
         self.assertEqual(report["arms"]["individual"]["channel_receipt_counts"],
                          {"valid_channel_value":1,"null_channel_value":1,"missing_channel_value":1})
         self.assertEqual(report["comparison"],{"valid_in_both":0,"grouped_only_valid":0,
@@ -560,6 +612,32 @@ class CommunityTests(unittest.TestCase):
         self.assertEqual(caught.exception.category,"provider_timeout")
         self.assertNotIn("PRIVATE",str(caught.exception))
         self.assertEqual(p.call.call_count,3)
+
+    def test_switch_compare_stops_on_reported_certificate_or_request_restriction(self):
+        row,flat,pub,d=self.compare_fixture((2,3))
+        for code in (-10002,-10003,-10004,-10040,-10050,-704040999,-704220008,-704220043,-706012043):
+            p=self.provider([[row],flat,{"on-2":f"<读取失败: code: {code}, message: PRIVATE>","on-3":True}])
+            with patch("community_backend.public_spec_metadata",return_value=pub):
+                out=p.compare_switch_reads(d)
+            self.assertFalse(out["comparison_complete"])
+            self.assertEqual(out["reason"],"provider_reported_request_or_service_restriction")
+            self.assertEqual(p.call.call_count,3)
+            self.assertEqual(out["provider_property_requests"],{"grouped":1,"individual":0})
+
+    def test_switch_compare_distinguishes_basis_without_changing_status_reason_comparison(self):
+        row,flat,pub,d=self.compare_fixture((2,3))
+        group={"on-2":"<读取失败: code: -10006, message: PRIVATE>","on-3":False}
+        individual={"on-2":f"<读取失败: 获取设备 '{row['name']}' 的属性 'on-2' 时失败, code: -10006, message: PRIVATE>"}
+        p=self.provider([[row],flat,group,[row],flat,individual,[row],flat,{"on-3":True}])
+        with patch("community_backend.public_spec_metadata",return_value=pub):
+            report=p.compare_switch_reads(d)
+        self.assertTrue(report["comparison_complete"])
+        self.assertFalse(report["root_cause_verified"])
+        self.assertEqual(report["comparison"]["same_status_and_reason"],2)
+        self.assertEqual(report["arms"]["grouped"]["provider_reason_basis_counts"],{"generic_code":1})
+        self.assertEqual(report["arms"]["individual"]["provider_reason_basis_counts"],{"exact_named_code":1})
+        self.assertEqual(p.call.call_count,9)
+        self.assertNotIn("PRIVATE",json.dumps(report))
 
     def test_switch_compare_rechecks_exact_contract_before_each_individual(self):
         row,flat,pub,d=self.compare_fixture((2,3))

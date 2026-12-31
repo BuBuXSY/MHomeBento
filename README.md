@@ -9,7 +9,7 @@
 轻量米家终端 · 私有 MCP 网关 · 你的设备，你的权限
 
 [![CI](https://github.com/BuBuXSY/MHomeBento/actions/workflows/ci.yml/badge.svg)](https://github.com/BuBuXSY/MHomeBento/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.11.0-8b9dff?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.12.0-8b9dff?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-95f2cf?style=flat-square)
 
@@ -102,6 +102,18 @@ python3 startup.py verify --config ./config/config.json --port 9271
 
 若私有配置仍允许旧端口，启动在加载凭据和连接上游之前报 `loopback_host_port_mismatch`；不是米家授权过期。只读边界检查必须同时获得 401（正确 Host 的无令牌请求）和两个 403（陌生 Host、陌生 Origin），不发送设备操作；随后仍需核对同户只读令牌与 MCP 版本、工具列表。`startup.py plan/run/verify` 端口不符统一退出 78；正确端口下 root 仍禁止 plan/run（退出 2）。🧪 独立 Demo 默认关闭，记忆亮度 40%、风速 25%，先确认模拟开机再验收数值调节；不影响真实家电。详见 [原生启动与恢复](STARTUP.md)。
 
+## ✨ v0.12.0 · 更可靠的日常米家终端
+
+| 方向 | 本次增强 |
+|:--|:--|
+| 🔍 [设备诊断](COMMUNITY_CLOUD.md) | 精确区分已识别上游原因与无法归因的回执，保留证据边界；不盲目重试或声称超时根因已修复 |
+| 🛡️ [控制可靠性](CONTROL_ACCEPTANCE.md) | 区分本地未开始发送、可能已发送、精确回执及独立新读回；禁止同一次验收自动重发，数值物理效果仍需现场核实 |
+| 🏠 [米家 App 对账](CAPABILITY_MATRIX.md) | 由所有者本地记录 App 功能存在性，与已有审计快照逐项比较；输出匿名能力与证据缺口，不把未核实能力算作支持 |
+| ⭐ [日常收藏与家庭摘要](DAILY_PROFILE.md) | 独立本地中文别名、收藏、房间摘要、历史离线及已核实耗材指标；侧车只允许同一私有目录，跨目录先拒绝；默认不输出隐私标签，不发自动推送、不自动控制 |
+| 📦 [升级与恢复](MAINTENANCE.md) | 原生/容器源包校验、隔离恢复对照及升级预览；安装仅复制明确列出的文件，不覆盖原配置或误带私有文件 |
+
+> 🔒 以上增强均保留现有授权边界。已报告的网关值、模拟控制、所有者 App 记录与真实物理控制是不同证据。新功能不需要安装完整 HA，也不提供未经授权的云写、配网、OTA或设备共享。
+
 ## 🧭 米家 App 功能对齐 · 五项推进
 
 目标是让已授权米家家电的日常终端/MCP 使用体验尽可能完整。能力、授权和实物验收分别记录。
@@ -119,7 +131,7 @@ python3 startup.py verify --config ./config/config.json --port 9271
 
 ## 🎯 迈向 1.0.0
 
-当前 **0.11.0** 是试用阶段。优先完善剩余未知/不可用回执的型号诊断、真实设备与 App 对照、查询耗时和恢复验证、低风险控制闭环，以及四平台真实部署。不把模拟、CI 或 MCP 连通性当成真实设备控制验收。现有只读模式与安全护栏始终保留。
+当前 **0.12.0** 是增强试用阶段。优先完善剩余未知/不可用回执的型号诊断、真实设备与 App 对照、查询耗时和恢复验证、低风险控制闭环，以及四平台真实部署。不把模拟、CI 或 MCP 连通性当成真实设备控制验收。现有只读模式与安全护栏始终保留。
 
 ---
 
@@ -147,7 +159,7 @@ python3 startup.py verify --config ./config/config.json --port 9271
 - 🪶 [原生局域网 MIoT](MIOT_NATIVE.md)：不需要账号云登录或 HA，只对用户已获授权的具体 IP、令牌和精确型号进行只读探测。普通灯/风扇可明确逐设备批准支持的控制；温湿度、空气质量等扩展状态只读。实际兼容性取决于设备与网络。
 - 📟 终端新增全屋状态分页、按房间筛选、支持能力检查、可选现场手动控制菜单；所有控制前再检查能力并让操作者确认，不直接打开写权限。
 
-## ✅ v1.0.0 正式版验收路线（当前仍为 0.11.0）
+## ✅ v1.0.0 正式版验收路线（当前仍为 0.12.0）
 
 不以模拟通过代替真实设备验收；对照米家 App 的每个家庭与设备类别，记录**目录覆盖、状态回执、已验证控制、真实功能**四种不同证据。未知、离线、不支持或未授权设备不能从分母偷偷删除。
 

@@ -1,5 +1,12 @@
 # 📝 Changelog
 
+## 0.12.0
+- Five-track pilot: device read diagnostics with fixed sanitized provider evidence classifications; no extra routine provider calls, no invented timeout cause, no automatic retry.
+- Single-operation control acceptance now records which local transport/receipt/readback phase was observed. Prove not-started only before transport invocation; any later uncertainty remains possibly attempted. No persistent private audit, no new grants or second send.
+- Owner-local App checklist and existing audit reconciliation, with explicit unknown/unsampled/unsupported evidence boundaries. No vendor account access or claim of verified physical capability.
+- Local favorites/aliases sidecar and historical room/consumables/offline review; reject cross-directory sidecars before any unrelated path/ACL metadata inspection, preserving Windows and POSIX behavior. No change to gateway authorization or automated appliance commands.
+- Preview-first native/container upgrade and restoration integrity checks. Both installers copy exactly the source manifest, including named web/examples assets; unlisted checkout artifacts are never copied. Bilingual guides and tests updated.
+
 ## 0.11.0
 - Field-acceptance fixes: classify stale startup Host/Origin before POSIX root refusal (exit 78 vs explicit owner-only exit 2), and keep demo-only retained brightness/fan settings nonzero while power remains off. Exercise numeric CLI preview and interactive confirmation after a genuine simulated power-on; no real write or authorization changes.
 - Reject a stale native loopback Host/port configuration before loading credentials, starting the provider or binding; optional `check --port` uses the same exact validation. Guarded startup categorizes Host/Origin mismatch and `startup.py verify` checks 401/403/403 boundaries without tokens or appliance calls. No automatic configuration edits, authorization refresh, service registration or network exposure.
