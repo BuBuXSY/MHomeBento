@@ -9,7 +9,7 @@
 轻量米家终端 · 私有 MCP 网关 · 你的设备，你的权限
 
 [![CI](https://github.com/BuBuXSY/MHomeBento/actions/workflows/ci.yml/badge.svg)](https://github.com/BuBuXSY/MHomeBento/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.12.0-8b9dff?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.12.1-8b9dff?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-95f2cf?style=flat-square)
 
@@ -102,6 +102,16 @@ python3 startup.py verify --config ./config/config.json --port 9271
 
 若私有配置仍允许旧端口，启动在加载凭据和连接上游之前报 `loopback_host_port_mismatch`；不是米家授权过期。只读边界检查必须同时获得 401（正确 Host 的无令牌请求）和两个 403（陌生 Host、陌生 Origin），不发送设备操作；随后仍需核对同户只读令牌与 MCP 版本、工具列表。`startup.py plan/run/verify` 端口不符统一退出 78；正确端口下 root 仍禁止 plan/run（退出 2）。🧪 独立 Demo 默认关闭，记忆亮度 40%、风速 25%，先确认模拟开机再验收数值调节；不影响真实家电。详见 [原生启动与恢复](STARTUP.md)。
 
+## 🛠️ v0.12.1 · 现场验收反馈修复
+
+| 🔧 改进 | ✅ 体验与边界 |
+|:--|:--|
+| 🕒 [控制冷却回执](CONTROL_ACCEPTANCE.md) | 明确拒绝与真正可能已经发出的操作分离；保留冷却与单次确认，不自动重试 |
+| 🔍 [开关对账](CAPABILITY_MATRIX.md) | 检查混合登记范围、精确通道证据和所有者 App 观察；不冒充已完成真实对账 |
+| 🧪 [测试环境](STARTUP.md) | 源码仓库可用 `python3 run_tests.py` 输出统一环境与跳过原因；保留真实服务禁止 root 的保护 |
+
+这些是上一轮独立模拟验收反馈的改进，不扩大真实设备控制权限。仍需所有者现场核对 App 与物理操作。
+
 ## ✨ v0.12.0 · 更可靠的日常米家终端
 
 | 方向 | 本次增强 |
@@ -131,7 +141,7 @@ python3 startup.py verify --config ./config/config.json --port 9271
 
 ## 🎯 迈向 1.0.0
 
-当前 **0.12.0** 是增强试用阶段。优先完善剩余未知/不可用回执的型号诊断、真实设备与 App 对照、查询耗时和恢复验证、低风险控制闭环，以及四平台真实部署。不把模拟、CI 或 MCP 连通性当成真实设备控制验收。现有只读模式与安全护栏始终保留。
+当前 **0.12.1** 是增强试用阶段。优先完善剩余未知/不可用回执的型号诊断、真实设备与 App 对照、查询耗时和恢复验证、低风险控制闭环，以及四平台真实部署。不把模拟、CI 或 MCP 连通性当成真实设备控制验收。现有只读模式与安全护栏始终保留。
 
 ---
 
@@ -159,7 +169,7 @@ python3 startup.py verify --config ./config/config.json --port 9271
 - 🪶 [原生局域网 MIoT](MIOT_NATIVE.md)：不需要账号云登录或 HA，只对用户已获授权的具体 IP、令牌和精确型号进行只读探测。普通灯/风扇可明确逐设备批准支持的控制；温湿度、空气质量等扩展状态只读。实际兼容性取决于设备与网络。
 - 📟 终端新增全屋状态分页、按房间筛选、支持能力检查、可选现场手动控制菜单；所有控制前再检查能力并让操作者确认，不直接打开写权限。
 
-## ✅ v1.0.0 正式版验收路线（当前仍为 0.12.0）
+## ✅ v1.0.0 正式版验收路线（当前仍为 0.12.1）
 
 不以模拟通过代替真实设备验收；对照米家 App 的每个家庭与设备类别，记录**目录覆盖、状态回执、已验证控制、真实功能**四种不同证据。未知、离线、不支持或未授权设备不能从分母偷偷删除。
 
@@ -580,7 +590,7 @@ python3 mcp_client.py check --url https://router.example.invalid/mcp --token-fil
 
 ## ✅ 测试
 
-`python3 -m unittest -v`（SDK 集成测试需 `mcp` + `httpx`；路由器运行时无这些依赖）。
+源码仓库内运行 `python3 run_tests.py`（SDK 集成测试需 `mcp` + `httpx`；路由器运行时无这些依赖）。
 CI 覆盖 Python 3.11/3.12、Linux、macOS、Windows、BusyBox 安装、双源码包、Docker 和 HA Lite。真实 MCP SDK 与模拟设备验证握手、授权、分页、回执及安全控制；固定版本独立社区 provider 的无账号工具握手亦纳入验证。真实物理设备与 OpenWrt 硬件须另行验收；以 [实时 CI](https://github.com/BuBuXSY/MHomeBento/actions) 为准，不把测试数或模拟数据等同于实际兼容范围。
 
 ## 🗺️ 功能演进路线（目标为米家终端与 MCP，不做通用家居平台）

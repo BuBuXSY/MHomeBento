@@ -45,6 +45,12 @@ VERSION_LABEL = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}")
 class MatrixError(ValueError):
     pass
 
+class AppChecklistError(MatrixError):
+    """Finite, non-sensitive failure category for owner App reconciliation."""
+    def __init__(self, category):
+        super().__init__(category)
+        self.category = category
+
 def require(condition):
     if not condition:
         raise MatrixError("Invalid or inconsistent evidence")
@@ -757,19 +763,47 @@ for _category,_rules in APPLIANCE_RULES.items():
 def app_profile(kind,category):
     if category in APP_PROFILES:return category
     if kind=="air_purifier":return "air-purifier"
-    require(kind in APP_PROFILES)
+    if kind not in APP_PROFILES:
+        raise AppChecklistError("app_profile_unsupported")
     return kind
 
 def app_owner_context(pages,config):
     """Validate the selected read-only audit and owner's exact local roster.
     Never instantiate a Gateway (which might read credentials or network).
     """
-    require(isinstance(config,dict) and type(config.get("allow_writes")) is bool)
+    if not isinstance(config,dict) or type(config.get("allow_writes")) is not bool:
+        raise AppChecklistError("app_owner_config_invalid")
     backend=config.get("backend")
-    require(isinstance(backend,str) and backend in BACKENDS)
-    matrix=aggregate(pages,config if backend=="community_cloud" else None)
-    require(matrix["status"]=="aggregate_only" and matrix["backend"]==backend)
-    require(isinstance(config.get("devices"),list) and len(config["devices"])==matrix["enrolled_total"])
+    if not isinstance(backend,str) or backend not in BACKENDS:
+        raise AppChecklistError("app_owner_config_invalid")
+    devices=config.get("devices")
+    if not isinstance(devices,list) or len(devices)>MAX_ROWS or any(not isinstance(d,dict) for d in devices):
+        raise AppChecklistError("app_owner_config_invalid")
+    for device in devices:
+        kind=device.get("kind")
+        if not isinstance(kind,str) or kind not in DOMAINS:
+            raise AppChecklistError("app_enrollment_kind_unsupported")
+        if backend=="community_cloud":
+            category=device.get("category")
+            if not isinstance(category,str) or CATEGORIES.get(category)!=kind:
+                raise AppChecklistError("app_enrollment_category_kind_mismatch")
+    try:
+        matrix=aggregate(pages,config if backend=="community_cloud" else None)
+    except (ValueError,TypeError,KeyError,AttributeError):
+        raise AppChecklistError("app_audit_or_enrollment_invalid") from None
+    if matrix["status"]!="aggregate_only" or matrix["backend"]!=backend:
+        raise AppChecklistError("app_audit_scope_mismatch")
+    if len(devices)!=matrix["enrolled_total"] or matrix["matching_total"]!=matrix["enrolled_total"]:
+        raise AppChecklistError("app_audit_scope_mismatch")
+    try:
+        return app_owner_roster(pages,config,matrix)
+    except AppChecklistError:
+        raise
+    except (ValueError,TypeError,KeyError,AttributeError):
+        raise AppChecklistError("app_enrollment_binding_invalid") from None
+
+def app_owner_roster(pages,config,matrix):
+    backend=matrix["backend"]
     if backend=="community_cloud":
         # Same checks as the opt-in exact local snapshot matching. Validate
         # unique DIDs and the selected home; no private fields reach results.
@@ -828,6 +862,10 @@ def app_binding_receipt(salt,ident,item):
     data=json.dumps([salt,ident,item["identity_metadata"]],sort_keys=True,
                     ensure_ascii=False,separators=(",",":"),allow_nan=False)
     return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+def app_profile_counts(roster):
+    """Static prompts for every enrolled row; not hardware capability claims."""
+    return dict(sorted(Counter(item["group"][-1] for item in roster.values()).items()))
 
 def app_worksheet(matrix,roster,*,binding_salt=None):
     # The worksheet remains on the owner's local private disk: IDs are
@@ -897,23 +935,45 @@ def app_read_evidence(backend,kind,category,row,field):
     if category=="night-light":
         # The provider also permits ordinary light properties if declared.
         possible=possible|candidate_names("light",None)
-    channel=field=="@switch_channels" and kind=="switch"
+    # The exact multi-channel mapping in the community backend is reserved
+    # for switch-category devices (not outlets, even though they share a kind).
+    channel=field=="@switch_channels" and kind=="switch" and category=="switch"
     mapped=channel or field in possible
     if row is None:return "property_not_sampled" if mapped else "read_not_implemented_in_current_community_gateway"
     obs=observations(row)
+    fields=row.get("field_diagnostics",{})
+    channel_fields={f:d for f,d in fields.items() if f.startswith("switch_channel:")}
+    observed_channel_fields={f for f in (obs[1] if obs is not None else ()) if f.startswith("switch_channel:")}
+    if field=="power_state" and kind=="switch" and (channel_fields or observed_channel_fields):
+        # Multi-channel measurement never implies a whole-device power state,
+        # regardless of whether every observed channel agrees.
+        return "device_wide_power_not_established_by_channel_receipts"
+    if field=="@switch_channels" and not channel:
+        return "read_not_implemented_in_current_community_gateway"
     if obs is not None:
         found,_,partial=obs
         if channel:
-            if any(f.startswith("switch_channel:") for f in partial):return "partial_typed_observation"
-            if any(f.startswith("switch_channel:") for f in found):return "typed_observation_reported"
+            # Require at least two distinct exact tuple labels and matching
+            # receipts before the App comparison credits multichannel evidence.
+            if observed_channel_fields:
+                if len(observed_channel_fields)<2:return "multiple_channel_mapping_not_established"
+                valid={f for f in (found|partial) if f in observed_channel_fields}
+                if valid:
+                    if (set(channel_fields)!=observed_channel_fields or
+                        any(channel_fields[f]["status"]!="valid_channel_value" for f in valid)):
+                        return "channel_observation_without_complete_receipts"
+                    if len(valid)==len(observed_channel_fields) and row["status"]=="reported":
+                        return "typed_observation_reported"
+                    return "partial_typed_observation"
         elif field in found:return "typed_observation_reported"
         elif field in partial:return "partial_typed_observation"
     if not mapped:return "read_not_implemented_in_current_community_gateway"
     if row["status"]=="unavailable":return "gateway_unavailable"
     if row["status"]=="query_failed":return "gateway_query_failed"
-    fields=row.get("field_diagnostics",{})
     if channel:
-        diagnostics=[v for f,v in fields.items() if f.startswith("switch_channel:")]
+        if len(channel_fields)<2:
+            return "multiple_channel_mapping_not_established"
+        diagnostics=list(channel_fields.values())
     else:
         aliases={k for k,v in METRICS.items() if v==field}|{k for k,v in ENUM_FIELDS.items() if v==field}
         if field=="power_state":aliases.add("on")
@@ -1001,7 +1061,10 @@ def canonical_app_group(group):
 
 def app_parity(pages,config,worksheet):
     matrix,roster,rows=app_owner_context(pages,config)
-    reviewed=validate_app_worksheet(worksheet,matrix,roster)
+    try:
+        reviewed=validate_app_worksheet(worksheet,matrix,roster)
+    except (ValueError,TypeError,KeyError,AttributeError):
+        raise AppChecklistError("app_worksheet_stale_or_invalid") from None
     groups={}
     total=new_app_group()
     for ident,item in roster.items():
@@ -1019,6 +1082,7 @@ def app_parity(pages,config,worksheet):
             "owner_reported_app_inventory_total":confirmed+sum(worksheet["app_only_kind_counts"].values()) if complete else None,
             "owner_reported_app_only_kind_counts":dict(sorted(worksheet["app_only_kind_counts"].items())),
             "owner_app_confirmed_rows":confirmed,
+            "app_feature_profile_counts":app_profile_counts(roster),
             "audit_complete_for_enrolled_scope":matrix["complete_for_enrolled_scope"],
             "owner_config_global_writes_enabled":config["allow_writes"],
             "owner_app_all_confirmed_features_reviewed":bool(confirmed) and all(
@@ -1047,6 +1111,7 @@ def create_app_worksheet(path,pages,config):
     verify_private(path)
     return {"schema_version":1,"status":"private_app_checklist_created",
             "enrolled_rows":len(roster),"template_contains_private_local_ids":True,
+            "app_feature_profile_counts":app_profile_counts(roster),
             "physical_verification":False,"control_commands_sent":0,
             "note":"Blank local worksheet only; review App without pressing controls. "
                    "Keep it private. No identifier, path, value or account evidence exported."}
@@ -1105,6 +1170,9 @@ def main():
             ok=report["complete_for_matching_scope"] and report["all_audited_status_reported"]
         print(json.dumps(report,ensure_ascii=False,indent=2,allow_nan=False))
         return 0 if ok else 1
+    except AppChecklistError as exc:
+        print("Capability matrix refused: "+exc.category+". Use consistent, private owner-local audit/enrollment/worksheet files.",file=sys.stderr)
+        return 2
     except (OSError,UnicodeError,ValueError,TypeError,KeyError,AttributeError,OverflowError,PrivateFileError):
         print("Capability matrix refused: use consistent, private owner-local audit and optional community evidence files.",file=sys.stderr)
         return 2

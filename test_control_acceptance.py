@@ -176,6 +176,141 @@ class PilotTests(unittest.TestCase):
         params=obj.get("params", {})
         return obj.get("method")=="tools/call" and params.get("name")=="set_device"
 
+    def test_exact_gateway_cooldown_receipt_for_power_and_all_numeric_operations(self):
+        import time
+        # The disposable gateway is first explicitly turned on. Refresh its
+        # test-only clock stamp at confirmation so CI scheduling cannot spend
+        # the short cooldown on initial read-only handshakes.
+        for device in (self.device, "ordinary_fan"):
+            link = pilot.PilotLink(self.url, self.control, demo=True)
+            self.assertEqual(pilot.run_pilot(link, device, "on", apply=True, ask=lambda _: "YES",
+                                            show=lambda _: None)["status"], "simulation_match")
+        self.gateway.backend.set.reset_mock()
+        for device, operation, target in (
+            (self.device, "power", "off"), (self.device, "brightness", 60),
+            (self.device, "color_temperature", 4500), ("ordinary_fan", "percentage", 50),
+        ):
+            with self.subTest(operation=operation):
+                link = pilot.PilotLink(self.url, self.control, demo=True)
+                before = self.gateway.backend.read(self.gateway.devices[device])
+                previous_records = tuple(row for row in self.gateway.history if row["device_id"] == device and row["event"] == "control")
+                stamps = []
+                def confirm(_):
+                    stamps.append(time.monotonic())
+                    self.gateway.last_write[device] = stamps[0]
+                    return "YES"
+                if operation == "power":
+                    r = pilot.run_pilot(link, device, target, apply=True, ask=confirm, show=lambda _: None)
+                else:
+                    r = pilot.run_setting_pilot(link, device, operation, target, apply=True,
+                                                ask=confirm, show=lambda _: None)
+                self.assertEqual(r["status"], "gateway_cooldown_refused")
+                self.assertEqual(r["command_dispatch"], "rejected_before_dispatch")
+                self.assertEqual(r["dispatch_stage"], "gateway_pre_dispatch_cooldown_rejected")
+                self.assertTrue(r["owner_confirmation_received"])
+                self.assertTrue(r["final_preflight_passed"])
+                self.assertFalse(r["gateway_fresh_readback_matches"])
+                self.assertFalse(r["physical_verification"])
+                self.assertEqual(len(stamps), 1)
+                self.assertEqual(self.gateway.last_write[device], stamps[0])
+                self.assertEqual(tuple(row for row in self.gateway.history if row["device_id"] == device and row["event"] == "control"), previous_records)
+                self.assertEqual(self.gateway.backend.read(self.gateway.devices[device]), before)
+                self.assertNotIn(device, json.dumps(r))
+        self.gateway.backend.set.assert_not_called()
+
+    def test_legacy_generic_and_malformed_cooldown_errors_remain_uncertain(self):
+        import time
+        real_rpc = self.gateway.rpc
+        for mutation in ("legacy", "wrong_type", "unknown_reason", "extra_field", "wrong_id", "error_result"):
+            with self.subTest(mutation=mutation):
+                def rpc(msg, role):
+                    response = real_rpc(msg, role)
+                    if msg.get("method") == "tools/call" and msg.get("params",{}).get("name") == "set_device":
+                        self.assertTrue(response["result"]["isError"])
+                        result = response["result"]
+                        if mutation == "legacy":
+                            result.pop("_meta")
+                        elif mutation == "wrong_type":
+                            result["_meta"][h.COOLDOWN_META_KEY]["schema_version"] = True
+                        elif mutation == "unknown_reason":
+                            result["_meta"][h.COOLDOWN_META_KEY]["reason"] = "provider_error"
+                        elif mutation == "extra_field":
+                            result["_meta"][h.COOLDOWN_META_KEY]["raw_private"] = "private"
+                        elif mutation == "wrong_id":
+                            response["id"] += 1
+                        else:
+                            response["error"] = {"code": -32000}
+                    return response
+                self.gateway.last_write.clear()
+                def confirm(_):
+                    self.gateway.last_write[self.device] = time.monotonic()
+                    return "YES"
+                with patch.object(self.gateway,"rpc",side_effect=rpc):
+                    r = self.execute(confirm)
+                self.assertEqual(r["status"], "dispatch_uncertain")
+                self.assertEqual(r["command_dispatch"], "possibly_attempted")
+                self.assertFalse(r["gateway_fresh_readback_matches"])
+                self.assertNotIn("raw_private",json.dumps(r))
+        self.gateway.backend.set.assert_not_called()
+
+    def test_cooldown_metadata_never_for_read_only_invalid_or_batch_request(self):
+        import time
+        self.gateway.last_write[self.device] = time.monotonic()
+        def rpc(name, arguments, role="control"):
+            return self.gateway.rpc({"jsonrpc":"2.0", "id":42, "method":"tools/call",
+                                     "params":{"name":name,"arguments":arguments}},role)["result"]
+        action = {"device_id":self.device,"operation":"power","value":True}
+        exact = rpc("set_device",action)
+        self.assertTrue(exact["isError"])
+        self.assertEqual(exact["_meta"],{
+            "mhomebento/pre_dispatch_rejection":{"schema_version":1,"reason":"device_cooldown","before_dispatch":True}})
+        for rejected in (rpc("set_device",action,"read"),
+                         rpc("set_device",dict(action,value=1)),
+                         rpc("preview_batch",{"actions":[action]})):
+            self.assertTrue(rejected["isError"])
+            self.assertNotIn("_meta",rejected)
+        self.gateway.backend.set.assert_not_called()
+
+    def test_preflight_read_or_capability_cannot_reuse_cooldown_evidence(self):
+        import time
+        # Capture a genuine local guard exception, then remove the simulated
+        # timestamp. Inject both synthetic same-type errors and that earlier
+        # real exception into each downstream preflight stage. Neither source
+        # can establish that THIS gateway guard ran.
+        self.gateway.last_write[self.device] = time.monotonic()
+        with self.assertRaises(h._CooldownBeforeDispatch) as prior:
+            self.gateway.preflight(self.gateway.devices[self.device],"power",True)
+        self.gateway.last_write.clear()
+        real_preflight = self.gateway.preflight
+        for target, attr in ((self.gateway.backend,"read"),(self.gateway,"supported")):
+            for exc in (h._CooldownBeforeDispatch(h.COOLDOWN_TEXT),prior.exception):
+                with self.subTest(stage=attr,prior=exc is prior.exception):
+                    def preflight(*args, **kwargs):
+                        with patch.object(target,attr,side_effect=exc):
+                            return real_preflight(*args,**kwargs)
+                    with patch.object(self.gateway,"preflight",side_effect=preflight):
+                        r = self.execute(lambda _: "YES")
+                    self.assertEqual(r["status"], "dispatch_uncertain")
+                    self.assertEqual(r["command_dispatch"], "possibly_attempted")
+                    self.assertEqual(r["dispatch_stage"], "rpc_envelope_received")
+                    self.assertTrue(r["final_preflight_passed"])
+                    self.assertFalse(r["gateway_fresh_readback_matches"])
+                    self.assertNotIn(self.device,self.gateway.last_write)
+        self.gateway.backend.set.assert_not_called()
+
+    def test_provider_matching_text_or_exception_type_cannot_forge_cooldown(self):
+        for exc in (h.Rejected(h.COOLDOWN_TEXT), h._CooldownBeforeDispatch(h.COOLDOWN_TEXT),
+                    h.Rejected(json.dumps({"_meta":{h.COOLDOWN_META_KEY:{
+                        "schema_version":1,"reason":"device_cooldown","before_dispatch":True}}}))):
+            self.gateway.last_write.clear()
+            self.gateway.backend.set.reset_mock()
+            self.gateway.backend.set.side_effect = exc
+            r = self.execute(lambda _: "YES")
+            self.assertEqual(r["status"], "dispatch_uncertain")
+            self.assertEqual(r["command_dispatch"], "possibly_attempted")
+            self.assertEqual(r["dispatch_stage"], "rpc_envelope_received")
+            self.gateway.backend.set.assert_called_once()
+
     def test_before_transport_build_failure_is_proven_not_sent_both_pilots(self):
         from urllib import request
         original=request.Request
@@ -398,7 +533,11 @@ class PilotTests(unittest.TestCase):
             with self.subTest(operation=operation):
                 self._actual_demo_setting(device,operation,old,target)
 
-    def _actual_demo_setting(self,device,operation,old,target):
+    @unittest.skipIf(os.name == "nt", "POSIX PTY integration only")
+    def test_actual_cli_gateway_cooldown_refusal_exit_one(self):
+        self._actual_demo_setting(self.device,"color_temperature",3000,4500,cooldown=True)
+
+    def _actual_demo_setting(self,device,operation,old,target,*,cooldown=False):
         import pty
         import select
         import time
@@ -427,13 +566,24 @@ class PilotTests(unittest.TestCase):
                 if readable:
                     prompt += os.read(master, 4096)
             self.assertIn(b"YES", prompt)
+            if cooldown:
+                self.gateway.last_write[device] = time.monotonic()
             os.write(master, b"YES\n")
             out, _ = proc.communicate(timeout=20)
-            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(proc.returncode, 1 if cooldown else 0)
             report = json.loads(out)
-            self.assertEqual(report["status"], "simulation_match")
-            self.assertEqual(report["after_gateway_value"], target)
-            self.gateway.backend.set.assert_called_once()
+            if cooldown:
+                self.assertEqual(report["status"], "gateway_cooldown_refused")
+                self.assertEqual(report["command_dispatch"], "rejected_before_dispatch")
+                self.assertEqual(report["dispatch_stage"], "gateway_pre_dispatch_cooldown_rejected")
+                self.assertEqual(report["before_gateway_value"], old)
+                self.assertFalse(report["gateway_fresh_readback_matches"])
+                self.gateway.backend.set.assert_not_called()
+                self.assertEqual(self.gateway.backend.states[device]["attributes"]["color_temp_kelvin"], old)
+            else:
+                self.assertEqual(report["status"], "simulation_match")
+                self.assertEqual(report["after_gateway_value"], target)
+                self.gateway.backend.set.assert_called_once()
             self.assertNotIn(device.encode(), out)
         finally:
             if proc is not None and proc.poll() is None:

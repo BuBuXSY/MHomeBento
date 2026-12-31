@@ -1,5 +1,10 @@
 # 📝 Changelog
 
+## 0.12.1
+- Distinguish exact gateway pre-dispatch cooldown rejection from ambiguous transport or provider receipts. Preserve single-operation confirmation and no automatic retry.
+- Improve owner-local mixed switch/outlet App checklist diagnostics and exact channel evidence. Retain private enrollment binding, explicit unsupported/unobserved evidence and no new control grants.
+- Make environment-dependent test skips explicit and preserve the production ordinary-owner startup guard. Bilingual README, control, capability and startup guides updated; the release remains a pilot, not verified App parity or physical acceptance.
+
 ## 0.12.0
 - Five-track pilot: device read diagnostics with fixed sanitized provider evidence classifications; no extra routine provider calls, no invented timeout cause, no automatic retry.
 - Single-operation control acceptance now records which local transport/receipt/readback phase was observed. Prove not-started only before transport invocation; any later uncertainty remains possibly attempted. No persistent private audit, no new grants or second send.

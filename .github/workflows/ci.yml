@@ -21,8 +21,8 @@ jobs:
         run: python -m pip install -r requirements-test.txt -r requirements-miot.txt
       - name: Compile and test without real accounts or appliances
         run: |
-          python -m py_compile mhomebento.py mcp_client.py mhome.py miot_spec.py cloud_bridge.py lite_backend.py maintenance.py status_watch.py container_backend.py container_runtime.py package_editions.py miot_enrollment.py miot_lan_extended.py community_backend.py community_setup.py native_grant.py startup.py capability_matrix.py control_acceptance.py event_history.py scene_preview.py daily_profile.py
-          python -m unittest -v
+          python -m py_compile mhomebento.py mcp_client.py mhome.py miot_spec.py cloud_bridge.py lite_backend.py maintenance.py status_watch.py container_backend.py container_runtime.py package_editions.py miot_enrollment.py miot_lan_extended.py community_backend.py community_setup.py native_grant.py startup.py capability_matrix.py control_acceptance.py event_history.py scene_preview.py daily_profile.py run_tests.py
+          python run_tests.py
           sh -n install.sh doctor.sh examples/mhomebento.procd
           node --check web/app.js
           node test_dashboard.js
@@ -91,7 +91,7 @@ jobs:
       - name: Install only official-route test dependencies
         run: python -m pip install -r requirements-test.txt
       - name: Native credential, terminal, scoped grant and actual MCP SDK tests
-        run: python -m unittest -v test_platform test_terminal test_scoped test_remote test_standalone test_maintenance test_status_watch test_package_editions test_miot_enrollment test_community_backend test_community_setup test_native_grant test_startup test_independent_v011 test_capability_matrix test_control_acceptance test_event_history test_scene_preview test_daily_profile test_compatibility.CompatibilityTests.test_real_sdk_stdio_to_http_bridge
+        run: python run_tests.py test_platform test_terminal test_scoped test_remote test_standalone test_maintenance test_status_watch test_package_editions test_miot_enrollment test_community_backend test_community_setup test_native_grant test_startup test_independent_v011 test_capability_matrix test_control_acceptance test_event_history test_scene_preview test_daily_profile test_compatibility.CompatibilityTests.test_real_sdk_stdio_to_http_bridge
       - name: macOS install and staged upgrade
         if: runner.os == 'macOS'
         shell: bash
@@ -228,7 +228,7 @@ jobs:
       - name: Uncredentialed provider handshake and safe mock device checks
         env:
           MHOME_SMOKE_PROVIDER: ${{ runner.temp }}/mhome-community-provider/bin/mijiaAPI
-        run: python -m unittest -v test_community_backend test_community_setup test_independent_v011
+        run: python run_tests.py test_community_backend test_community_setup test_independent_v011
       - name: Offline-only research worker, no account or appliance
         run: |
           cd experiments/community-power-worker

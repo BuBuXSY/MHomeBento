@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MHomeBento 0.12.0: small, authenticated, allowlisted home MCP gateway."""
+"""MHomeBento 0.12.1: small, authenticated, allowlisted home MCP gateway."""
 import argparse
 import hmac
 import ipaddress
@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib import request, parse, error
 from private_files import PrivateFileError, verify_private, private_directory, write_private_new
 
-VERSION = "0.12.0"
+VERSION = "0.12.1"
 MAX_BODY = 65536
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 DOMAINS = {"light", "fan", "climate", "sensor", "binary_sensor", "vacuum", "cover", "humidifier", "media_player", "air_purifier", "switch"}
@@ -36,6 +36,19 @@ ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
 class Rejected(Exception):
     pass
+
+# Only the gateway's own preflight cooldown guard produces this typed refusal.
+# A provider may return arbitrary text, but cannot supply this local evidence.
+COOLDOWN_TEXT = "Device cooldown; do not retry immediately"
+COOLDOWN_META_KEY = "mhomebento/pre_dispatch_rejection"
+_COOLDOWN_GUARD_ORIGIN = object()
+
+
+class _CooldownBeforeDispatch(Rejected):
+    def __init__(self, message, *, origin=None):
+        super().__init__(message)
+        self.origin = origin
+
 
 class CommunityReadRejected(Rejected):
     """A failed community transaction, not evidence a device is offline."""
@@ -857,13 +870,20 @@ class Gateway:
     def preflight(self,d,op,v,role="control"):
         self.check_grant(role,d,op)
         self.check_value(d,op,v)
-        if time.monotonic()-self.last_write.get(d["id"],-60)<3:raise Rejected("Device cooldown; do not retry immediately")
-        before=self.backend.read(d)
-        cap=self.supported(d,before).get(op)
-        if not cap:raise Rejected("Operation not currently supported or device unavailable")
-        if cap["type"]=="integer" and (not cap["minimum"]<=v<=cap["maximum"] or (v-cap["minimum"])%cap.get("step",1)):
-            raise Rejected("Outside verified device range or step")
-        return before
+        if time.monotonic()-self.last_write.get(d["id"],-60)<3:
+            raise _CooldownBeforeDispatch(COOLDOWN_TEXT,origin=_COOLDOWN_GUARD_ORIGIN)
+        try:
+            before=self.backend.read(d)
+            cap=self.supported(d,before).get(op)
+            if not cap:raise Rejected("Operation not currently supported or device unavailable")
+            if cap["type"]=="integer" and (not cap["minimum"]<=v<=cap["maximum"] or (v-cap["minimum"])%cap.get("step",1)):
+                raise Rejected("Outside verified device range or step")
+            return before
+        except _CooldownBeforeDispatch:
+            # Never propagate a guard-origin claim from backend read or
+            # capability validation, even if it has the same exception type
+            # or an earlier actual cooldown exception was accidentally reused.
+            raise Rejected("Preflight capability unverified; do not retry automatically.") from None
 
     def execute(self,d,op,v,role="control"):
         self.preflight(d,op,v,role)
@@ -872,9 +892,14 @@ class Gateway:
         self.last_write[d["id"]]=time.monotonic()
         logging.info("control_requested device=%s operation=%s",d["id"],op)
         try:self.backend.set(d,op,v)
-        except Exception:
+        except Exception as exc:
             self.record(d,"control","uncertain",operation=op,value=v,client=role.split(":",1)[1] if role.startswith("client:") else "owner")
-            logging.warning("control_uncertain device=%s operation=%s",d["id"],op);raise
+            logging.warning("control_uncertain device=%s operation=%s",d["id"],op)
+            # No exception from the backend dispatch may be represented as a
+            # proven pre-dispatch refusal, even if it has the same local type.
+            if isinstance(exc,_CooldownBeforeDispatch):
+                raise Rejected("Backend state uncertain; do not retry.") from None
+            raise
         try:after=self.read_device(d)
         except Exception:
             self.record(d,"control","accepted_unverified",operation=op,value=v,client=role.split(":",1)[1] if role.startswith("client:") else "owner")
@@ -976,6 +1001,13 @@ class Gateway:
                 result={"content":[{"type":"text","text":json.dumps(out,ensure_ascii=False)}],"isError":False}
             except Rejected as e:
                 result={"content":[{"type":"text","text":str(e)}],"isError":True}
+                # Deliberately narrow: only the exact single-device RPC and
+                # gateway-local cooldown type; never classify group failures
+                # or arbitrary provider text as a proven pre-dispatch refusal.
+                if (args.get("name")=="set_device" and type(e) is _CooldownBeforeDispatch
+                        and e.origin is _COOLDOWN_GUARD_ORIGIN):
+                    result["_meta"]={COOLDOWN_META_KEY:{"schema_version":1,
+                        "reason":"device_cooldown","before_dispatch":True}}
             except Exception:
                 logging.warning("Internal tool failure (details withheld)")
                 result={"content":[{"type":"text","text":"Internal failure; state may be uncertain."}],"isError":True}

@@ -118,6 +118,7 @@ stdout 输出固定字段的 JSON：设备类别、后端、请求电源状态�
 | `already_in_requested_state` | No meaningful transition to test, no request |
 | `preflight_refused` / `owner_baseline_unverified` / `cancelled` | No request attempted |
 | `dispatch_not_started` | Local client evidence shows the write never reached the transport-open call; no request sent by this pilot |
+| `gateway_cooldown_refused` | Exact gateway-local cooldown refusal received after transport; this request did not reach backend dispatch. Exit 1; do not retry automatically |
 | `dispatch_uncertain` | Write transport may have been attempted, but exact outcome not verified; do not retry |
 | `gateway_readback_unverified` | Receipt or fresh gateway state failed to match; no retry |
 | `owner_observation_unverified` | Gateway readback alone; owner comparison unverified |
@@ -155,6 +156,7 @@ every model nor every capability of Mi Home.
 | `http_response_started` | HTTP response handling began, but exact write receipt could not be verified |
 | `http_error_response_received` | HTTP error response observed; not sufficient to prove appliance non-execution |
 | `rpc_envelope_received` | Matching JSON-RPC envelope received, but no exact decoded write receipt yet |
+| `gateway_pre_dispatch_cooldown_rejected` | Exact, error-only, correlated gateway cooldown evidence; request reached gateway, not backend dispatch |
 | `exact_receipt_received` | Exact enrolled target receipt decoded; not necessarily matched, and fresh readback may have failed |
 | `fresh_gateway_readback_matches` | Command receipt and separate fresh gateway readback both matched; physical verification remains separate |
 
@@ -163,8 +165,16 @@ every model nor every capability of Mi Home.
 表示已取得匹配回执且独立新读回一致。YES 或预检通过**不表示已经发出**命令。
 只有本次客户端的 write transport 入口未被调用才可报告 `not_attempted`；
 本地构建请求失败可返回 `dispatch_not_started`。只要调用了该入口，即使连接拒绝、
-HTTP 错误、JSON-RPC 拒绝、缺失服务端记录或设备值未变化，也不能据此判定从未发送、
+HTTP 错误、普通 JSON-RPC 拒绝、缺失服务端记录或设备值未变化，也不能据此判定从未发送、
 从未执行，必须保留 `possibly_attempted`，不要自动重发、反向操作或恢复。
+唯一新增的明确拒绝类别是本机网关既有 3 秒设备写入冷却限制：网关在授权和值检查之后、
+后端发送之前拒绝单个 `set_device` 请求时，以对应 JSON-RPC ID 的错误回执携带固定
+`_meta["mhomebento/pre_dispatch_rejection"]`，内容只含版本 1、`device_cooldown`、
+`before_dispatch: true`。验收程序严格核对完整错误信封、类型、枚举与内容形状，才报告
+`gateway_cooldown_refused`，阶段 `gateway_pre_dispatch_cooldown_rejected`，
+`command_dispatch=rejected_before_dispatch`。这不表示传输没开始，也不代表设备整体状态已核实。
+不凭错误文字、上游异常、旧网关回复、其他错误或群组部分执行推断冷却；证据缺失/不合格仍不确定。
+仍然禁止自动重试，冷却结束后如确需测试，应由操作者再次预检并单次确认。
 若取得精确回执但后续读取不一致，保留 `receipt_received` 并报告未核实。
 任何旧版不确定回执都不能通过本更新事后重新定性；如果仍需测试，先由所有者
 重新核对实际状态和环境并独立确认新的单次操作，不沿用此前确认。
@@ -177,9 +187,20 @@ The additive client-side phase field and three booleans are observations of
 this one pilot, not device logs. Owner confirmation and fresh preflight
 success do not imply that a write was sent. Only a recorded failure before
 invoking the HTTP transport can be classified as not attempted by this
-client. After that invocation, even a refusal, transport fault, error response,
-missing gateway log or unchanged device state cannot prove that the write was
-not sent or executed. A decoded exact receipt is also distinct from the
+client. After that invocation, even a generic refusal, transport fault, error
+response, missing gateway log or unchanged device state cannot prove that the write
+was not sent or executed. The sole new specific refusal is a matching exact
+single-device gateway error receipt with fixed, versioned
+`_meta["mhomebento/pre_dispatch_rejection"]` (schema 1, reason
+`device_cooldown`, before_dispatch true). It is emitted only from the unchanged
+local three-second device cooldown guard before backend dispatch. The pilot reports
+`gateway_cooldown_refused` (exit 1), `gateway_pre_dispatch_cooldown_rejected`
+and `rejected_before_dispatch`, not `not_attempted`. This does not imply local
+transport never started or verify the overall device state. Legacy text-only,
+malformed, uncorrelated, provider and group failures do not establish this
+proof; they retain uncertainty where applicable. A cooldown refusal still
+does not authorize an automatic retry; any later operation requires a new
+preflight and confirmation. A decoded exact receipt is also distinct from the
 separate fresh gateway readback; both can match without independent physical
 verification. `untracked` is reserved for a link lacking this local observer;
 it never upgrades an uncertain attempt into proven non-dispatch. The pilot
