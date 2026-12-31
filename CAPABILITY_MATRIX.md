@@ -478,3 +478,11 @@ owner-attested exact sampled transitions, unresolved field omissions,
 adversarial identity/scope/reason rejection, and role/physical-verification
 boundaries. No real Xiaomi
 account, actual home appliance, remote write or App UI used.
+
+## 🩺 设备覆盖复核 / Coverage review (v0.13.0)
+
+Community matrix outputs `coverage_review` and each group's `coverage_action_counts`. One suggested next check is assigned to every audited row, with disjoint counts; the existing per-field receipts, reason and metadata exclusions remain separate. No extra network calls, no automatic retry, no control or configuration change. `unobserved_matching_rows` and `outside_matching_scope_rows` identify missing coverage separately, so partial pages cannot become a full-household success.
+
+优先检查按证据归类：明确的网关依赖问题→隔离测试环境，授权报告→所有者检查已有授权，目录报告离线→设备在线性检查，读链路失败→连接诊断，报告超时→保留上游证据并选择性排查，其他上游错误→核对分类，规格缺失/别名冲突→核对精确公开规格，缺失/空值/类型错误→回执检查，未采样或旧证据不足→后续经授权收集，已报告且未计入问题→仅代表这份快照。不是根因判定，不建议重新扫码或重试设备，除非所有者明确选择。
+
+For the purifier profile, raw fan-level and mode codes, typed temperature/humidity and filter receipts are separable; filter-life App feature visibility uses the existing worksheet key, without changing worksheet v1 or claiming App reconciliation. Older generic `property:` evidence remains accepted. For two homes, keep independent audit/config inputs and compare anonymous counts separately; do not join unrelated rosters or export private IDs.

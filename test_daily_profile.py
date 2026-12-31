@@ -259,6 +259,16 @@ class DailyProfileTests(unittest.TestCase):
             self.assertEqual(daily.filter_review(d,row,"community_cloud"),("filter_value_not_verified_in_snapshot",None))
         self.assertEqual(daily.filter_review(d,correct,"ha"),("not_a_supported_filter_candidate",None))
 
+    def test_purifier_filter_review_requires_typed_receipt(self):
+        d={"category":"air-purifier","kind":"fan"}
+        row=self.filter_row("purifier","filter_life_percent",19)
+        for state in ("on","off","measurement"):
+            row["read_observation"]["state"]=state
+            self.assertEqual(daily.filter_review(d,row,"community_cloud"),
+                             ("typed_filter_value_reported","low_reported_filter_percentage"))
+        row["field_diagnostics"]={}
+        self.assertEqual(daily.filter_review(d,row,"community_cloud"),("filter_value_not_verified_in_snapshot",None))
+
     def test_watcher_archive_only_aggregates_events_no_identity_or_join(self):
         events = [
             {"event":"state_change","time":"2020-01-01T00:00:01+00:00","simulated":False,
@@ -341,25 +351,38 @@ class ActualDemoSnapshotTests(unittest.TestCase):
                 {"home_id":home,"did":"synthetic-pet","model":"example.fountain.example",
                  "spec_type":"urn:miot-spec-v2:device:pet-drinking-fountain:0000A001:example-example:1",
                  "name":"Private pet","room":"Private room","isOnline":True},
+                {"home_id":home,"did":"synthetic-purifier","model":"zhimi.airpurifier.v6",
+                 "spec_type":"urn:miot-spec-v2:device:air-purifier:0000A007:zhimi-v6:1",
+                 "name":"Private purifier","room":"Private room","isOnline":True},
             ]
             rows=[{k:v for k,v in row.items() if k!="_online"} for row in c.candidate_rows(directory,home)]
-            self.assertEqual(len(rows),2)
-            self.assertEqual([x["category"] for x in rows],["water-dispenser","pet-drinking-fountain"])
+            self.assertEqual(len(rows),3)
+            self.assertEqual([x["category"] for x in rows],["water-dispenser","pet-drinking-fountain","air-purifier"])
             provider=object.__new__(c.MijiaProvider);provider.home=home
             states=[]
             for device,(field,raw_value,unit,hi) in zip(rows,(("filter-life-level",13,"percentage",100),
-                                                               ("filter-left-time",5,"days",365))):
-                item={"name":field,"method":{"siid":2,"piid":1},"rw":"r","type":"uint","range":[0,hi,1]}
-                public={"service":"filter","property":field,"siid":2,"piid":1,"format":"uint16",
+                                                               ("filter-left-time",5,"days",365),
+                                                               ("filter-life-level",19,"percentage",100))):
+                purifier=device["category"]=="air-purifier"
+                sid=4 if purifier else 2
+                item={"name":field,"method":{"siid":sid,"piid":1},"rw":"r","type":"uint","range":[0,hi,1]}
+                public={"service":"filter","property":field,"siid":sid,"piid":1,"format":"uint8" if purifier else "uint16",
                         "unit":unit,"range":[0,hi,1]}
-                with patch.object(c,"public_spec_metadata",return_value=[public]):
+                pub=[public];items=[item];expected=[field];values={field:raw_value}
+                if purifier:
+                    pub.append({"service":"air-purifier","property":"on","siid":2,"piid":1,"format":"bool"})
+                    pub.append({"service":"indicator-light","property":"on","siid":5,"piid":1,"format":"bool"})
+                    items.extend([{"name":"on-2","method":{"siid":2,"piid":1},"rw":"r","type":"bool"},
+                                  {"name":"on-5","method":{"siid":5,"piid":1},"rw":"r","type":"bool"}])
+                    expected=["on-2",field];values["on-2"]=False
+                with patch.object(c,"public_spec_metadata",return_value=pub):
                     steps=provider._read_steps(device)
                     self.assertEqual(next(steps),("list_devices",{"home_id":home}))
                     self.assertEqual(steps.send(directory),("get_device_spec",{"spec_type":device["spec_type"]}))
-                    self.assertEqual(steps.send({"spec_type":device["spec_type"],"properties":[item]}),
-                                     ("get_device_properties",{"did":device["community_did"],"prop_names":[field]}))
+                    self.assertEqual(steps.send({"spec_type":device["spec_type"],"properties":items}),
+                                     ("get_device_properties",{"did":device["community_did"],"prop_names":expected}))
                     with self.assertRaises(StopIteration) as done:
-                        steps.send({field:raw_value})
+                        steps.send(values)
                     states.append(done.exception.value)
             cfg={"backend":"community_cloud","experimental_mi_home":True,"allow_writes":False,
                  "read_token_file":"read.token","devices":rows,"clients":[],
@@ -371,14 +394,15 @@ class ActualDemoSnapshotTests(unittest.TestCase):
                 with patch.object(c,"MijiaProvider") as constructor:
                     mock_provider=constructor.return_value
                     mock_provider.discover.return_value=rows
-                    mock_provider.read_many.return_value={"batch_states":states}
+                    mock_provider.read_many.return_value={"batch_states":states[:2]}
+                    mock_provider.read.return_value=states[2]
                     server.gateway=h.Gateway(cfg,root)
                     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
                     try:
                         audit=subprocess.run([sys.executable,str(MHOME),"--json","--url",
                                              f"http://127.0.0.1:{server.server_port}/mcp",
                                              "--token-file",str(root/"read.token"),"audit",
-                                             "--batch","--values","--limit","2"],
+                                             "--batch","--values","--limit","3"],
                                              capture_output=True,encoding="utf-8",
                                              env=dict(os.environ,PYTHONUTF8="1"),timeout=90)
                         mock_provider.set.assert_not_called()
@@ -394,17 +418,29 @@ class ActualDemoSnapshotTests(unittest.TestCase):
                                   timeout=90)
             self.assertEqual(review.returncode,0,review.stderr)
             out=json.loads(review.stdout)
-            self.assertEqual(out["audited_total"],2)
+            self.assertEqual(out["audited_total"],3)
             self.assertTrue(out["full_enrollment_sampled"])
             self.assertFalse(out["simulation"])
             self.assertEqual(out["historical_review_flags"],
-                             {"low_reported_filter_percentage":1,"low_reported_filter_days":1})
-            self.assertEqual(out["filter_evidence"],{"typed_filter_value_reported":2})
+                             {"low_reported_filter_percentage":2,"low_reported_filter_days":1})
+            self.assertEqual(out["filter_evidence"],{"typed_filter_value_reported":3})
             self.assertFalse(out["freshness_verified"])
             self.assertFalse(out["physical_verification"])
             self.assertEqual(out["control_commands_sent"],0)
             self.assertNotIn("synthetic-water",review.stdout)
             self.assertNotIn("Private room",review.stdout)
+            matrix=subprocess.run([sys.executable,str(ENTRY.parent/"capability_matrix.py"),
+                "--audit",str(page),"--community-config",str(p)],capture_output=True,encoding="utf-8",
+                env=dict(os.environ,PYTHONUTF8="1"),timeout=90)
+            self.assertEqual(matrix.returncode,0,matrix.stderr)
+            report=json.loads(matrix.stdout)
+            self.assertEqual(report["audited_devices"],3)
+            self.assertEqual(report["coverage_review"]["audited_rows"],3)
+            self.assertEqual(sum(report["coverage_review"]["prioritized_row_counts"].values()),3)
+            self.assertNotIn("synthetic-purifier",matrix.stdout)
+            purifier=next(g for g in report["groups"] if g["category"]=="air-purifier")
+            self.assertEqual(purifier["properties"]["power_state"]["reported_typed_observation"],1)
+            self.assertEqual(purifier["properties"]["filter_life_percent"]["reported_typed_observation"],1)
 
 
 if __name__ == "__main__":

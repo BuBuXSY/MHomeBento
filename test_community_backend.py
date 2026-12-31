@@ -401,6 +401,67 @@ class CommunityTests(unittest.TestCase):
         self.assertNotIn("PRIVATE",json.dumps(result))
         self.assertNotIn("Private apartment",json.dumps(result))
 
+    def test_purifier_v6_official_tuple_coverage_and_no_indicator_read(self):
+        # Exact public registry specimen zhimi-v6:1; no user data or live device.
+        urn="urn:miot-spec-v2:device:air-purifier:0000A007:zhimi-v6:1"
+        row=dict(LIGHT,model="zhimi.airpurifier.v6",spec_type=urn)
+        codes=[{"value":n} for n in (0,1,2)]
+        public=[]; flat=[]
+        for service,key,alias,sid,pid,fmt,unit,bounds,values in [
+          ("air-purifier","on","on-2",2,1,"bool",None,None,None),
+          ("air-purifier","fan-level","fan-level",2,2,"uint8",None,None,codes),
+          ("air-purifier","mode","mode",2,3,"uint8",None,None,codes),
+          ("environment","relative-humidity","relative-humidity",3,1,"uint8","percentage",[0,100,1],None),
+          ("environment","pm2.5-density","pm2.5-density",3,2,"float",None,[0,600,1],None),
+          ("environment","temperature","temperature",3,3,"float","celsius",[-40,125,0.1],None),
+          ("filter","filter-life-level","filter-life-level",4,1,"uint8","percentage",[0,100,1],None),
+          ("filter","filter-used-time","filter-used-time",4,2,"uint16","hours",[0,10000,1],None),
+          ("indicator-light","on","on-5",5,1,"bool",None,None,None),
+        ]:
+            public.append({"service":service,"property":key,"siid":sid,"piid":pid,"format":fmt,
+                           "unit":unit,"range":bounds,"values":values})
+            flat.append({"name":alias,"type":"uint" if fmt.startswith("uint") else fmt,"rw":"r",
+                         "range":bounds,"value-list":values,"method":{"siid":sid,"piid":pid}})
+        values={"on-2":True,"on-5":False,"fan-level":1,"mode":2,"relative-humidity":50,
+                "pm2.5-density":30,"temperature":21.5,"filter-life-level":19,"filter-used-time":400}
+        spec={"spec_type":urn,"properties":flat}
+        d=candidate_rows([row],HOME)[0]
+        self.assertEqual(d["allowed_ops"],[])
+        with patch("community_backend.public_spec_metadata",return_value=public):
+            p=self.provider([[row],spec,values]);out=p.read(d)
+            self.assertEqual(out["state"],"on")
+            self.assertEqual(out["attributes"],{"purifier_fan_level_code":1,"purifier_mode_code":2,
+                  "humidity":50,"temperature":21.5,"filter_life_percent":19,"filter_used_hours":400})
+            asked=p.call.call_args.args[1]["prop_names"]
+            self.assertEqual(set(asked),set(values)-{"on-5","pm2.5-density"})
+            self.assertEqual(len(asked),7); self.assertEqual(p.call.call_count,3)
+            fields=out["read_diagnostics"]["field_diagnostics"]
+            self.assertEqual(fields["pm25"]["status"],"unverified_numeric_metadata")
+            self.assertEqual(fields["power_state"]["status"],"valid_property_value")
+            from mhome import checked_field_diagnostics,audit_values
+            self.assertIsNotNone(checked_field_diagnostics(fields,out["read_diagnostics"]["counts"],{},"fan"))
+            self.assertNotIn("on-5",json.dumps(audit_values(out)))
+            with self.assertRaises(BridgeError):p.set(d,"power",False)
+            # Malformed alias cannot redirect the actual requested tuple; duplicate
+            # tuple/name or wrong declared service excludes power.
+            for malformed in (flat+[dict(flat[0],name="other")],
+                              [dict(flat[0],name="on-5"),*flat[1:]],
+                              [dict(flat[0],method={"siid":5,"piid":1}),*flat[1:]]):
+                p=self.provider([[row],dict(spec,properties=malformed),values]); bad=p.read(d)
+                self.assertEqual(bad["state"],"measurement")
+                self.assertNotIn("on-2",p.call.call_args.args[1]["prop_names"])
+                self.assertNotIn("on-5",p.call.call_args.args[1]["prop_names"])
+            invalid=dict(values,**{"mode":True,"filter-life-level":101,"fan-level":9})
+            p=self.provider([[row],spec,invalid]); bad=p.read(d)
+            self.assertNotIn("purifier_mode_code",bad["attributes"])
+            self.assertNotIn("filter_life_percent",bad["attributes"])
+            self.assertNotIn("purifier_fan_level_code",bad["attributes"])
+        with patch("community_backend.public_spec_metadata",side_effect=OSError("private")):
+            p=self.provider([[row],spec]);out=p.read(d)
+            self.assertEqual(out["state"],"unknown")
+            self.assertEqual(p.call.call_count,2)
+            self.assertNotIn("private",json.dumps(out))
+
     def test_gateway_only_indicator_and_illumination_observations(self):
         for sid,pid,fmt,key,service,field,val,bounds,unit,codes in [
             (6,6,"uint8","on","indicator-light","gateway_indicator_code",1,None,None,[0,1]),

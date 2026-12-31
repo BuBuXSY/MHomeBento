@@ -10,7 +10,7 @@ class Elem{
 class Option extends Elem{constructor(text,value){super();this.textContent=text;this.value=value;}}
 const nodes=Object.fromEntries(["status","devices","count","page","health","next","prev","refresh","rooms","kinds","scenes","backend","login","token","logout"].map(x=>[x,new Elem()]));
 let fail=false, requests=[];
-const report={total:3,next_offset:2,devices:[{device:{id:"lamp",kind:"light",name:"Demo lamp",room:"Study"},state:"off",attributes:{switch_channel_states:{"2:1":true,"3:1":null,"<script>":false,"4:1":"true"}},simulated:true}],page_status:{reported:1,unavailable:0,unknown:0}};
+const report={total:3,next_offset:2,devices:[{device:{id:"lamp",kind:"light",name:"Demo lamp",room:"Study"},state:"off",attributes:{switch_channel_states:{"2:1":true,"3:1":null,"<script>":false,"4:1":"true"},filter_life_percent:19,filter_used_hours:400,purifier_mode_code:2,purifier_fan_level_code:1},simulated:true}],page_status:{reported:1,unavailable:0,unknown:0}};
 let deferred;
 async function fetch(url,opts){
   assert.equal(url,"/mcp");assert.equal(opts.credentials,"omit");
@@ -36,6 +36,10 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
   assert.ok(card.children.some(e=>e.textContent==="🔌 通道 2:1 · 开启"));
   assert.ok(card.children.some(e=>e.textContent==="🔌 通道 3:1 · 未知"));
   assert.ok(!card.children.some(e=>e.textContent.includes("<script>")||e.textContent.includes("通道 4:1")));
+  assert.ok(card.children.some(e=>e.textContent==="🧽 滤芯剩余（%）：19"));
+  assert.ok(card.children.some(e=>e.textContent==="⏱️ 滤芯已用（小时）：400"));
+  assert.ok(card.children.some(e=>e.textContent==="🧭 模式原始码：2"));
+  assert.ok(card.children.some(e=>e.textContent==="🌬️ 风档原始码：1"));
 
   nodes.next.trigger("click");await flush();assert.deepEqual(requests.at(-1).args,{offset:2,limit:10});
   assert.equal(nodes.next.disabled,true);assert.equal(nodes.prev.disabled,false);

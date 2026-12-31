@@ -35,7 +35,14 @@ function render(data,offset){
         card.append(element("p","🔌 通道 "+key+" · "+(value===true?"开启":value===false?"关闭":"未知"),"metrics"));
       }
     }
+    const purifierLabels={purifier_fan_level_code:"🌬️ 风档原始码",purifier_mode_code:"🧭 模式原始码",filter_life_percent:"🧽 滤芯剩余（%）",filter_used_hours:"⏱️ 滤芯已用（小时）"};
     for(const [k,v] of Object.entries(attrs).slice(0,8)){
+      if(Object.hasOwn(purifierLabels,k)){
+        if(typeof v==="number"&&Number.isFinite(v)&&
+          (k==="filter_life_percent"?v>=0&&v<=100:k==="filter_used_hours"?v>=0&&v<=1000000:Number.isInteger(v)))
+          card.append(element("p",purifierLabels[k]+"："+v,"metrics"));
+        continue;
+      }
       if(typeof v==="number"||typeof v==="boolean"||(typeof v==="string"&&v.length<80))card.append(element("p",k+"："+v,"metrics"));
     }
     host.append(card);

@@ -38,6 +38,7 @@ REVIEW_STATES = ("reported", "directory_reported_offline", "other_unavailable",
                  "unknown", "query_failed", "unsampled")
 FILTER_RULES = {
     "water-dispenser": ("filter_life_percent", 100, 20, "low_reported_filter_percentage"),
+    "air-purifier": ("filter_life_percent", 100, 20, "low_reported_filter_percentage"),
     "pet-drinking-fountain": ("filter_remaining_days", 36500, 7, "low_reported_filter_days"),
 }
 VERSION = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}")
@@ -303,17 +304,19 @@ def page_status(row, mode):
 
 
 def filter_review(cfg_row, row, mode):
-    # A typed receipt is required for these two exact, unit-bearing community
+    # A typed receipt is required for exact unit-bearing community
     # audit fields. Do not use ambiguous filter_life/filter_life_remaining,
     # infer a percentage from other units, or extrapolate from missing values.
     rule = FILTER_RULES.get(cfg_row["category"])
-    if mode != "community_cloud" or rule is None or cfg_row["kind"] != "sensor":
+    expected_kind="fan" if cfg_row["category"]=="air-purifier" else "sensor"
+    if mode != "community_cloud" or rule is None or cfg_row["kind"] != expected_kind:
         return "not_a_supported_filter_candidate", None
     field, hi, threshold, label = rule
     obs = row.get("read_observation")
     fields = row.get("field_diagnostics")
     entry = fields.get(field) if isinstance(fields, dict) else None
-    attrs = obs.get("attributes") if isinstance(obs, dict) and obs.get("state") == "measurement" else None
+    attrs = obs.get("attributes") if isinstance(obs, dict) and obs.get("state") in (
+        {"measurement","on","off"} if cfg_row["category"]=="air-purifier" else {"measurement"}) else None
     counts = row.get("read_diagnostic_counts")
     if (row["status"] != "reported" or row.get("read_reason") != "reported"
             or not isinstance(attrs, dict) or not isinstance(entry, dict)

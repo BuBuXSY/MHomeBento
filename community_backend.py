@@ -61,6 +61,20 @@ METRICS = {
     "brightness":"brightness_percent", "current-position":"position_percent",
     "illumination":"illumination_lux", "target-temperature":"target_temperature", "color-temperature":"color_temperature_kelvin", "volume":"volume_percent",
 }
+# Public-spec-verified purifier profile: public specifications declare each
+# property separately; no fan percentage, reset, heater, UV or other commands.
+PURIFIER_READ_RULES = {
+    "on": ("air-purifier", "enum", "power_state", None),
+    "fan-level": ("air-purifier", "enum", "purifier_fan_level_code", None),
+    "mode": ("air-purifier", "enum", "purifier_mode_code", None),
+    "relative-humidity": ("environment", "numeric", "humidity", "percentage"),
+    "temperature": ("environment", "numeric", "temperature", "celsius"),
+    "pm2.5-density": ("environment", "numeric", "pm25", "ug/m3"),
+    "filter-life-level": ("filter", "numeric", "filter_life_percent", "percentage"),
+    "filter-used-time": ("filter", "numeric", "filter_used_hours", "hours"),
+}
+PURIFIER_FIELDS = frozenset(rule[2] for rule in PURIFIER_READ_RULES.values())
+
 # Public MIoT appliance specifications: strict service/property allowlists.
 # These are sensor-only inventory candidates, never power/actuator mappings.
 # Do not read IPs, Wi-Fi details, child devices, UV/heater/motor controls,
@@ -91,8 +105,9 @@ APPLIANCE_RULES = {
         "filter-life-level": ("filter", "numeric", "filter_life_percent", "percentage"),
     },
 }
-APPLIANCE_FIELDS = frozenset(rule[2] for rules in APPLIANCE_RULES.values() for rule in rules.values())
-APPLIANCE_PROPS = frozenset(key for rules in APPLIANCE_RULES.values() for key in rules)
+SENSOR_APPLIANCE_FIELDS = frozenset(rule[2] for rules in APPLIANCE_RULES.values() for rule in rules.values())
+APPLIANCE_FIELDS = SENSOR_APPLIANCE_FIELDS | PURIFIER_FIELDS
+APPLIANCE_PROPS = frozenset(key for rules in APPLIANCE_RULES.values() for key in rules) | frozenset(PURIFIER_READ_RULES)
 MAX_RESULT = 512 * 1024
 CHANNEL_NAME = re.compile(r"^on-([1-9][0-9]{0,4})(?:-([1-9][0-9]{0,4}))?$")
 MAX_CHANNELS = 8
@@ -347,11 +362,31 @@ def value_diagnostic(props, key, valid):
     return "valid_property_value" if valid else "invalid_property_value"
 
 
+def purifier_alias(entries, exact, key):
+    """Accept a single exact tuple and pinned-provider alias, never indicator on.
+    Plain property names remain unambiguous; duplicate names require the
+    provider's documented SIID[/PIID] suffix and unique name/tuple.
+    """
+    sid,pid=exact["siid"],exact["piid"]
+    aliases={key,f"{key}-{sid}",f"{key}-{sid}-{pid}"}
+    related=[e for e in entries if isinstance(e,dict) and isinstance(e.get("name"),str)
+             and (e["name"]==key or e["name"].startswith((key+"-",key+"_")))]
+    exact_tuple=[e for e in entries if isinstance(e,dict) and isinstance(e.get("method"),dict)
+                 and e["method"].get("siid")==sid and e["method"].get("piid")==pid]
+    if not related:return None,"provider_alias_missing"
+    if len(exact_tuple)!=1:return None,"provider_alias_ambiguous"
+    item=exact_tuple[0]; alias=item.get("name")
+    if alias not in aliases or sum(e.get("name")==alias for e in related)!=1:
+        return None,"provider_alias_ambiguous"
+    if alias==key and len(related)!=1:return None,"provider_alias_ambiguous"
+    return item,None
+
+
 def appliance_contract(urn, entries, category):
     """Require an unambiguous flattened property and exact public readable tuple.
     Return only approved numeric/enum interpretation; no writable capability.
     """
-    rules=APPLIANCE_RULES[category]
+    rules=PURIFIER_READ_RULES if category=="air-purifier" else APPLIANCE_RULES[category]
     public=public_spec_metadata(urn)
     verified={};counts=Counter();fields={}
     def reject(field,status,detail=None):
@@ -376,34 +411,42 @@ def appliance_contract(urn, entries, category):
             # Do not generalize this exception to models or other aliases.
             related=[p for p in related if not (p["name"]=="on-off" and
                 p.get("method")=={"siid":7,"piid":1} and p.get("type")=="uint")]
-        if len(related)!=1 or related[0]["name"]!=key:
-            reject(field,"missing_or_ambiguous_property","provider_alias_missing" if not related else "provider_alias_ambiguous");continue
-        p=related[0];m=p.get("method");fmt=p.get("type")
+        if category=="air-purifier":
+            p,detail=purifier_alias(entries,exact[0],key)
+            if p is None:
+                reject(field,"missing_or_ambiguous_property",detail);continue
+        else:
+            if len(related)!=1 or related[0]["name"]!=key:
+                reject(field,"missing_or_ambiguous_property","provider_alias_missing" if not related else "provider_alias_ambiguous");continue
+            p=related[0]
+        m=p.get("method");fmt=p.get("type")
         if not isinstance(m,dict) or p.get("rw") not in {"r","rw"} or any(type(m.get(k)) is not int or not 1<=m[k]<=65535 for k in ("siid","piid")):
             reject(field,"unverified_appliance_metadata");continue
         # Also ensure provider target tuple isn't claimed by another alias.
         same_tuple=[entry for entry in entries if isinstance(entry,dict) and isinstance(entry.get("method"),dict)
                     and entry["method"].get("siid")==m["siid"] and entry["method"].get("piid")==m["piid"]]
         hits=[x for x in public if x["siid"]==m["siid"] and x["piid"]==m["piid"]]
-        if len(hits)!=1 or (category=="gateway" and len(same_tuple)!=1):
+        if len(hits)!=1 or (category in {"gateway","air-purifier"} and len(same_tuple)!=1):
             reject(field,"unverified_appliance_metadata");continue
         x=hits[0];pf=x.get("format")
         if x.get("service")!=service or x.get("property")!=key or not isinstance(pf,str) or not (pf==fmt or (fmt in {"int","uint"} and pf.startswith(fmt))):
             reject(field,"unverified_appliance_metadata");continue
         if kind=="enum":
-            if fmt not in {"int","uint","bool"}:
+            if fmt not in {"int","uint","bool"} or (field=="power_state" and fmt!="bool") or (field.startswith("purifier_") and fmt not in {"int","uint"}):
                 reject(field,"unverified_enum_metadata");continue
             values=public_enum_values(urn,p,key)
             if not values:
                 reject(field,"unverified_enum_metadata");continue
-            verified[key]=(field,fmt,values,None)
+            verified[p["name"]]=(field,fmt,values,None)
         else:
             bounds=p.get("range")
             if (fmt not in {"int","uint","float"} or x.get("unit")!=unit or p.get("unit",unit)!=unit or
                 x.get("range")!=bounds or not isinstance(bounds,list) or len(bounds)!=3 or
-                not all(type(b) in (float,int) and math.isfinite(b) for b in bounds) or bounds[0]>bounds[1] or bounds[2]<=0):
+                not all(type(b) in (float,int) and math.isfinite(b) for b in bounds) or bounds[0]>bounds[1] or bounds[2]<=0 or
+                (category=="air-purifier" and unit=="percentage" and not 0<=bounds[0]<=bounds[1]<=100) or
+                (category=="air-purifier" and unit=="hours" and not 0<=bounds[0]<=bounds[1]<=1000000)):
                 reject(field,"unverified_numeric_metadata");continue
-            verified[key]=(field,fmt,None,bounds)
+            verified[p["name"]]=(field,fmt,None,bounds)
     return verified,counts,fields
 
 
@@ -576,7 +619,7 @@ class MijiaProvider:
         if name == "get_device_properties":
             did, props = args["did"], args["prop_names"]
             if (not isinstance(did, str) or not DID.fullmatch(did) or not isinstance(props, list)
-                    or not props or len(props)>10 or any(not isinstance(p, str) or not (any(p in v for v in PROPS.values()) or p in NIGHT_LIGHT_PROPS or p in APPLIANCE_PROPS or CHANNEL_NAME.fullmatch(p)) for p in props)):
+                    or not props or len(props)>10 or any(not isinstance(p, str) or not (any(p in v for v in PROPS.values()) or p in NIGHT_LIGHT_PROPS or p in APPLIANCE_PROPS or CHANNEL_NAME.fullmatch(p) or any(re.fullmatch(re.escape(k)+r"-[1-9][0-9]{0,4}(?:-[1-9][0-9]{0,4})?",p) for k in PURIFIER_READ_RULES)) for p in props)):
                 raise BridgeError("Invalid provider property request")
     def call(self, name, args):
         self._validate_call(name, args)
@@ -835,13 +878,14 @@ class MijiaProvider:
             reason="directory_reported_offline" if matched["_online"] is False else "directory_online_unknown"
             return {"state":"unavailable","attributes":{},"read_diagnostics":{"reason":reason,"counts":{}}}
         entries=yield from self._fresh_spec_steps(d)
-        if d["category"] in APPLIANCE_RULES:
+        if d["category"] in APPLIANCE_RULES or d["category"]=="air-purifier":
+            rules=PURIFIER_READ_RULES if d["category"]=="air-purifier" else APPLIANCE_RULES[d["category"]]
             try:
                 contract,counts,fields=appliance_contract(d["spec_type"],entries,d["category"])
             except (OSError,ValueError,TypeError,KeyError,AttributeError,OverflowError):
                 contract={}
                 fields={rule[2]:{"status":"unverified_appliance_metadata","detail":"public_spec_unavailable"}
-                        for rule in APPLIANCE_RULES[d["category"]].values()}
+                        for rule in rules.values()}
                 counts=Counter({"unverified_appliance_metadata":len(fields)})
             attrs={}
             reasons=Counter()
@@ -849,9 +893,11 @@ class MijiaProvider:
                 props=yield "get_device_properties",{"did":d["community_did"],"prop_names":list(contract)}
                 if not isinstance(props,dict):raise BridgeError("Unexpected appliance properties","provider_response_invalid")
                 attrs=appliance_values(props,contract,counts,reasons,matched["name"],fields)
-            return {"state":"measurement" if attrs else "unknown","attributes":attrs,
+            power=attrs.pop("power_state",None) if d["category"]=="air-purifier" else None
+            state=("on" if power else "off") if type(power) is bool else "measurement" if attrs else "unknown"
+            return {"state":state,"attributes":attrs,
                     "source":"community_provider_read_only","read_diagnostics":{
-                        "reason":"reported" if attrs else "no_valid_value" if contract else "no_verified_property",
+                        "reason":"reported" if state!="unknown" else "no_valid_value" if contract else "no_verified_property",
                         "counts":dict(counts),"provider_failure_reasons":dict(reasons),"field_diagnostics":fields}}
         verified = {}
         enum_values = {}
