@@ -742,6 +742,71 @@ class AppParityTests(unittest.TestCase):
         self.assertEqual(purifier["features"]["fan_speed_read"]["gateway_evidence_counts"],
                          {"raw_level_observation_without_exact_receipt":1})
 
+    def test_purifier_exact_offline_enum_recheck_and_unknown_revision(self):
+        cfg,p=self.community_fixture()
+        device=cfg["devices"][2]
+        device["spec_type"]=c.PURIFIER_EXACT_SPEC[3]
+        row=p["devices"][2]
+        row.update(status="reported",read_reason="reported",
+                   read_observation={"state":"measurement","attributes":{
+                       "purifier_fan_level_code":2,"purifier_mode_code":0}},
+                   read_diagnostic_counts={"valid_property_value":2},
+                   field_diagnostics={f:{"status":"valid_property_value"} for f in c.PURIFIER_ENUM_NAMES})
+        p["counts"]={k:sum(r["status"]==k for r in p["devices"]) for k in c.STATUS}
+        sheet=self.owner_sheet(p,cfg)
+        with patch("community_backend.public_spec_metadata",side_effect=AssertionError("no upstream")), \
+             patch("community_backend.MijiaProvider",side_effect=AssertionError("no provider")):
+            matrix=c.aggregate([p],cfg)
+            self.assertEqual(matrix["purifier_enum_recheck_counts"],{"exact_public_spec_enum_rechecked":2})
+            summary,private=c.review_worklist([p],cfg,sheet)
+            entry=next(e for e in private["devices"] if e["id"]=="private_purifier")
+            self.assertEqual(entry["purifier_enum_recheck"],{f:"exact_public_spec_enum_rechecked" for f in c.PURIFIER_ENUM_NAMES})
+            self.assertEqual(summary["purifier_enum_recheck_counts"],matrix["purifier_enum_recheck_counts"])
+            self.assertEqual(c.app_parity([p],cfg,sheet)["purifier_enum_recheck_counts"],matrix["purifier_enum_recheck_counts"])
+            # No config, a different version, or a different URN are shape-only;
+            # never promote by model name or category alone.
+            self.assertEqual(c.aggregate([p])["purifier_enum_recheck_counts"],{"shape_only_spec_not_rechecked":2})
+            for urn in (c.PURIFIER_EXACT_SPEC[3][:-1]+"2",c.PURIFIER_EXACT_SPEC[3].replace("0000A007","0000A001")):
+                other=copy.deepcopy(cfg);other["devices"][2]["spec_type"]=urn
+                self.assertEqual(c.aggregate([p],other)["purifier_enum_recheck_counts"],{"shape_only_spec_not_rechecked":2})
+            for field in c.PURIFIER_ENUM_NAMES:
+                for code in (99,-1,3,True,2.0,65536,-65537):
+                    for legacy in (False,True):
+                        bad=copy.deepcopy(p)
+                        bad["devices"][2]["read_observation"]["attributes"][field]=code
+                        if legacy:bad["devices"][2].pop("field_diagnostics")
+                        with self.subTest(field=field,code=code,legacy=legacy), self.assertRaises(c.MatrixError):
+                            c.aggregate([bad],cfg)
+            unknown=copy.deepcopy(cfg);unknown["devices"][2]["spec_type"]=c.PURIFIER_EXACT_SPEC[3][:-1]+"2"
+            shape_only=copy.deepcopy(p)
+            shape_only["devices"][2]["read_observation"]["attributes"]["purifier_fan_level_code"]=99
+            self.assertEqual(c.aggregate([shape_only],unknown)["purifier_enum_recheck_counts"],{"shape_only_spec_not_rechecked":2})
+            for code in (0,1,2):
+                good=copy.deepcopy(p)
+                good["devices"][2]["read_observation"]["attributes"]={f:code for f in c.PURIFIER_ENUM_NAMES}
+                self.assertEqual(c.aggregate([good],cfg)["purifier_enum_recheck_counts"],{"exact_public_spec_enum_rechecked":2})
+
+    def test_review_progress_separates_feature_and_device_counts(self):
+        cfg,p=self.community_fixture()
+        sheet=self.owner_sheet(p,cfg)
+        ac=next(r for r in sheet["devices"] if r["id"]=="private_ac")
+        feature=next(iter(ac["features"]))
+        ac["features"][feature]="unreviewed"
+        cover=next(r for r in sheet["devices"] if r["id"]=="private_cover")
+        cover["app_device_status"]="not_found_in_app"
+        cover["features"]={f:"unreviewed" for f in cover["features"]}
+        summary,private=c.review_worklist([p],cfg,sheet)
+        self.assertEqual(summary["owner_app_review_progress_counts"],
+            {"confirmed_features_pending":1,"confirmed_features_reviewed":2,"identity_uncertain":1,"not_found_in_app":1})
+        self.assertEqual(summary["owner_app_confirmed_feature_counts"]["unreviewed"],1)
+        expected=sum(len(r["features"]) for r in sheet["devices"] if r["app_device_status"]=="confirmed_same_device")
+        self.assertEqual(sum(summary["owner_app_confirmed_feature_counts"].values()),expected)
+        self.assertEqual(sum(summary["owner_app_review_progress_counts"].values()),5)
+        self.assertEqual(next(r for r in private["devices"] if r["id"]=="private_ac")["app_review_progress"],"confirmed_features_pending")
+        no_sheet,_=c.review_worklist([p],cfg)
+        self.assertEqual(no_sheet["owner_app_review_progress_counts"],{"worksheet_not_supplied":5})
+        self.assertEqual(sum(no_sheet["owner_app_confirmed_feature_counts"].values()),0)
+
     def test_review_worklist_prioritizes_exact_rows_without_values(self):
         cfg,p=self.community_fixture()
         sheet=self.owner_sheet(p,cfg)
@@ -965,6 +1030,28 @@ class MatrixCLITests(unittest.TestCase):
         self.assertEqual(plan.read_text(encoding="utf-8"),private)
         self.assertEqual(self.run_cli("--audit",audit,"--review-app-checklist",sheet).returncode,2)
         self.assertEqual(self.run_cli("--audit",audit,"--app-owner-config",conf,"--new-review-worklist",sheet).returncode,2)
+        self.gateway.backend.set.assert_not_called()
+
+    def test_exact_enum_cli_refusal_does_not_create_worklist(self):
+        fixture=AppParityTests();cfg,p=fixture.community_fixture()
+        cfg["devices"][2]["spec_type"]=c.PURIFIER_EXACT_SPEC[3]
+        row=p["devices"][2]
+        row.update(status="reported",read_reason="reported",
+                   read_observation={"state":"measurement","attributes":{"purifier_fan_level_code":99}},
+                   read_diagnostic_counts={"valid_property_value":1},
+                   field_diagnostics={"purifier_fan_level_code":{"status":"valid_property_value"}})
+        p["counts"]={k:sum(r["status"]==k for r in p["devices"]) for k in c.STATUS}
+        conf=self.root/"enum-owner.json";audit=self.root/"enum-audit.json"
+        for path,obj in ((conf,cfg),(audit,p)):
+            write_private_new(path,json.dumps(obj))
+        plan=self.root/"enum-worklist.json"
+        before=audit.read_bytes()
+        result=self.run_cli("--audit",audit,"--app-owner-config",conf,"--new-review-worklist",plan)
+        self.assertEqual(result.returncode,2)
+        self.assertFalse(plan.exists())
+        self.assertEqual(audit.read_bytes(),before)
+        for secret in ("PRIVATE_DID","private_purifier",str(plan),str(audit)):
+            self.assertNotIn(secret,result.stdout+result.stderr)
         self.gateway.backend.set.assert_not_called()
 
     def test_app_checklist_cli_private_template_and_aggregate(self):
