@@ -40,6 +40,14 @@ PUBLIC_MODEL = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}(?:\.[A-Za-z0-9_-]{1,32})
 PUBLIC_SPEC = re.compile(r"urn:miot-spec-v2:device:([a-z0-9-]+):[A-Fa-f0-9]{8}:([a-z0-9_-]{1,67}):([0-9]{1,5})(?::[A-Fa-f0-9]{8})?")
 APPLIANCE_BOOLEAN_FIELDS = frozenset(rule[2] for rules in APPLIANCE_RULES.values() for rule in rules.values() if rule[1] in {"bool", "boolean"})
 APPLIANCE_ENUM_FIELDS = frozenset(rule[2] for rules in (*APPLIANCE_RULES.values(), PURIFIER_READ_RULES) for rule in rules.values() if rule[1] == "enum")
+# Offline, exact public-spec specimen (not a general model/firmware catalogue).
+# https://miot-spec.org/miot-spec-v2/instance?type=urn%3Amiot-spec-v2%3Adevice%3Aair-purifier%3A0000A007%3Azhimi-v6%3A1
+# Checked 2026-12-31: SIID 2, PIID 2 fan-level and PIID 3 mode, uint8,
+# each value-list {0,1,2}. Do not extrapolate to another model or spec revision.
+PURIFIER_ENUM_NAMES = frozenset({"purifier_fan_level_code", "purifier_mode_code"})
+PURIFIER_EXACT_SPEC = ("fan", "air-purifier", "zhimi.airpurifier.v6",
+                       "urn:miot-spec-v2:device:air-purifier:0000A007:zhimi-v6:1")
+PURIFIER_EXACT_CODES = frozenset({0,1,2})
 VERSION_LABEL = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}")
 
 class MatrixError(ValueError):
@@ -148,12 +156,35 @@ def observations(record):
             enum = name in ENUM_FIELDS.values() or name in APPLIANCE_ENUM_FIELDS or name.endswith("_code")
             valid = type(value) is bool if boolean else type(value) in (int,bool) if enum else (
                 type(value) in (int, float) and math.isfinite(value) and abs(value) <= 1e9)
-            if name in {"purifier_fan_level_code","purifier_mode_code"}:
+            if name in PURIFIER_ENUM_NAMES:
                 valid=type(value) is int and -65536<=value<=65535
             if valid and (type(value) is bool or abs(value) <= 1e9) and record["status"] == "reported":
                 found.add(name)
             considered.add(name)
     return found, considered, partial
+
+def purifier_enum_exact_spec(device):
+    return tuple(device.get(k) for k in ("kind","category","model","spec_type")) == PURIFIER_EXACT_SPEC
+
+def purifier_enum_rechecks(row, exact_spec=False):
+    """Recheck exported raw codes without fetching specs or retaining values.
+
+    Even old samples without an exact receipt must satisfy the known enum.
+    Unrecognized specs get shape-only evidence, never exact-spec credit.
+    """
+    if row is None:
+        return {}
+    observation=row.get("read_observation") or {}
+    attrs=observation.get("attributes",{})
+    evidence={}
+    for field in sorted(PURIFIER_ENUM_NAMES & attrs.keys()):
+        value=attrs[field]
+        require(row["kind"]=="fan" and integer(value,-65536,65535))
+        if exact_spec:
+            require(value in PURIFIER_EXACT_CODES)
+        if row["status"]=="reported":
+            evidence[field]="exact_public_spec_enum_rechecked" if exact_spec else "shape_only_spec_not_rechecked"
+    return evidence
 
 def candidate_names(kind, category):
     """Static gateway candidates, not proof that a model declares a property."""
@@ -319,6 +350,8 @@ def aggregate(pages, config=None, coverage=None):
     if config is not None or coverage is not None:
         require(backend == "community_cloud")
     configured = public_groups(config) if config is not None else None
+    exact_purifiers={d["id"] for d in config["devices"] if purifier_enum_exact_spec(d)} if config is not None else set()
+    enum_rechecks=Counter()
     for page in pages:
         require(isinstance(page, dict) and page.get("status") == "page_checked"
                 and page.get("physical_verification") is False and type(page.get("control_commands_sent")) is int
@@ -349,6 +382,8 @@ def aggregate(pages, config=None, coverage=None):
             if backend in {"community_cloud","mijia_cloud"}:
                 require(not detected)
             obs = observations(row)
+            if backend=="community_cloud":
+                enum_rechecks.update(purifier_enum_rechecks(row,ident in exact_purifiers).values())
             require(backend == "community_cloud" or obs is None)
             raw_counts = row.get("read_diagnostic_counts", {})
             require(isinstance(raw_counts,dict))
@@ -520,7 +555,8 @@ def aggregate(pages, config=None, coverage=None):
             "provider_failure_reason_totals":dict(sorted(all_reasons.items())),
             **({"provider_failure_reason_basis_counts":dict(sorted(all_bases.items())),
                 "provider_failure_reason_basis_coverage":basis_coverage(all_diagnostics,all_bases),
-                "coverage_review":coverage_review(all_actions,complete,total,enrolled,audited)} if backend=="community_cloud" else {}),
+                "coverage_review":coverage_review(all_actions,complete,total,enrolled,audited),
+                "purifier_enum_recheck_counts":dict(sorted(enum_rechecks.items()))} if backend=="community_cloud" else {}),
             "diagnostic_counts":dict(sorted(all_diagnostics.items())),
             "channel_receipt_counts":receipt_counts(all_diagnostics,"channel"),
             "property_receipt_counts":receipt_counts(all_diagnostics,"property"),
@@ -1146,6 +1182,7 @@ def app_parity(pages,config,worksheet):
             "owner_reported_app_inventory_total":confirmed+sum(worksheet["app_only_kind_counts"].values()) if complete else None,
             "owner_reported_app_only_kind_counts":dict(sorted(worksheet["app_only_kind_counts"].items())),
             "owner_app_confirmed_rows":confirmed,
+            **({"purifier_enum_recheck_counts":matrix["purifier_enum_recheck_counts"]} if "purifier_enum_recheck_counts" in matrix else {}),
             "app_feature_profile_counts":app_profile_counts(roster),
             "audit_complete_for_enrolled_scope":matrix["complete_for_enrolled_scope"],
             "owner_config_global_writes_enabled":config["allow_writes"],
@@ -1216,6 +1253,8 @@ def review_worklist(pages,config,worksheet=None):
     tasks=[]
     counts=Counter()
     app_states=Counter()
+    app_progress=Counter()
+    confirmed_features=Counter()
     read_evidence=Counter()
     control_evidence=Counter()
     for ident,item in roster.items():
@@ -1225,11 +1264,22 @@ def review_worklist(pages,config,worksheet=None):
         review=reviewed.get(ident)
         state=review["app_device_status"] if review is not None else "worksheet_not_supplied"
         app_states[state]+=1
+        # Progress counts device rows, not features; count feature visibility
+        # only after the owner confirms the same device.
+        progress=state
+        if state=="confirmed_same_device":
+            pending=any(v=="unreviewed" for v in review["features"].values())
+            progress="confirmed_features_pending" if pending else "confirmed_features_reviewed"
+            confirmed_features.update(review["features"].values())
+        app_progress[progress]+=1
+        exact=purifier_enum_exact_spec({"kind":item["group"][0],"category":item["group"][1],
+                    "model":item["identity_metadata"]["model"],"spec_type":item["identity_metadata"]["spec_type"]})
         entry={"id":ident,"kind":item["group"][0],"category":item["group"][1],
                "model":item["group"][2],"spec_version":item["group"][3],
                "app_feature_profile":item["group"][4],
                "audit_status":row["status"] if row is not None else "not_sampled",
-               "next_check":action,"app_device_review":state,
+               "next_check":action,"app_device_review":state,"app_review_progress":progress,
+               "purifier_enum_recheck":purifier_enum_rechecks(row,exact),
                "field_issues":{},"unreviewed_app_features":[],
                "app_visible_read_evidence":{},"app_visible_control_evidence":{}}
         if row is not None:
@@ -1262,7 +1312,9 @@ def review_worklist(pages,config,worksheet=None):
                         control_evidence[evidence]+=1
         tasks.append(entry)
     tasks.sort(key=lambda e:(REVIEW_ORDER.index(e["next_check"]),e["id"]))
-    require(sum(counts.values())==len(roster)==sum(app_states.values()))
+    require(sum(counts.values())==len(roster)==sum(app_states.values())==sum(app_progress.values()))
+    require(Counter(v for t in tasks for v in t["purifier_enum_recheck"].values()) ==
+            Counter(matrix["purifier_enum_recheck_counts"]))
     require(counts["not_sampled"]==matrix["enrolled_total"]-matrix["audited_devices"])
     require(all(counts[k]==matrix["coverage_review"]["prioritized_row_counts"][k]
                 for k in COVERAGE_ACTIONS))
@@ -1271,6 +1323,9 @@ def review_worklist(pages,config,worksheet=None):
              "audit_complete_for_enrolled_scope":matrix["complete_for_enrolled_scope"],
              "next_check_counts":{k:counts[k] for k in REVIEW_ORDER},
              "owner_app_device_review_counts":dict(sorted(app_states.items())),
+             "owner_app_review_progress_counts":dict(sorted(app_progress.items())),
+             "owner_app_confirmed_feature_counts":{k:confirmed_features[k] for k in APP_FEATURE_STATES},
+             "purifier_enum_recheck_counts":matrix["purifier_enum_recheck_counts"],
              "owner_app_worksheet_supplied":worksheet is not None,
              "owner_app_inventory_review_complete":bool(worksheet and worksheet["app_inventory_review_complete"]),
              "app_visible_read_evidence_counts":dict(sorted(read_evidence.items())),

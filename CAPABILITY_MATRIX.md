@@ -508,3 +508,11 @@ If an existing reviewed v1 App checklist is available, add `--review-app-checkli
 - 先在本地私密清单定位异常字段，再由所有者在米家 App 查看对应设备是否在线、功能是否可见；不按键、不批量重试、不刷新授权、不自动修复。上游超时与规格未声明的检查路径不同；历史超时不是当前故障或已验证根因。与其他家庭的历史记录分别核对。
 
 `--new-review-worklist` cannot be combined with snapshot comparison, coverage input or the other App report modes. Existing audit, comparison and App worksheet schemas remain compatible. Output stays bounded by the existing private JSON limit.
+
+### 🛡️ v0.15.0 · Exact offline enum recheck and review progress
+
+For the exact `zhimi.airpurifier.v6` model and full URN `urn:miot-spec-v2:device:air-purifier:0000A007:zhimi-v6:1`, the [public MIoT specification](https://miot-spec.org/miot-spec-v2/instance?type=urn%3Amiot-spec-v2%3Adevice%3Aair-purifier%3A0000A007%3Azhimi-v6%3A1) declares SIID 2 / PIID 2 (fan-level) and PIID 3 (mode), each uint8 with values 0, 1, 2 (checked 2026-12-31). The offline matrix rejects any other code, including legacy observations without exact receipts. All raw purifier enums require strict bounded integer shape. Without the matching full model/spec enrollment, no exact enum recheck claim is made. No online metadata fetch; no extrapolation to another spec revision.
+
+- `purifier_enum_recheck_counts` counts reported field observations, not devices or verified hardware: `exact_public_spec_enum_rechecked` or `shape_only_spec_not_rechecked`. Available in the community matrix, App report and worklist. Private worklist rows include only field-class labels, not the codes themselves. Exact enum membership does not establish source authenticity, current state or physical control.
+- `owner_app_review_progress_counts` is one mutually exclusive progress bucket per enrolled row: no worksheet, unreviewed, identity uncertain, not found, confirmed features pending, or confirmed features reviewed. Separate `owner_app_confirmed_feature_counts` counts visible/not seen/unreviewed features only on same-device confirmed rows; never treat unresolved rows as missing features or coverage.
+- 中文：仅精确型号/完整规格版本可获得二次枚举校验；没有对应规格的原始码仅通过形状检查，不推断档位含义。工作清单单独计数设备与功能复核进度，原 v1 表不变，不输出真实值、不访问设备。

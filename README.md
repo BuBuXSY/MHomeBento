@@ -9,7 +9,7 @@
 轻量米家终端 · 私有 MCP 网关 · 你的设备，你的权限
 
 [![CI](https://github.com/BuBuXSY/MHomeBento/actions/workflows/ci.yml/badge.svg)](https://github.com/BuBuXSY/MHomeBento/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.14.0-8b9dff?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.15.0-8b9dff?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-95f2cf?style=flat-square)
 
@@ -102,6 +102,12 @@ python3 startup.py verify --config ./config/config.json --port 9271
 
 若私有配置仍允许旧端口，启动在加载凭据和连接上游之前报 `loopback_host_port_mismatch`；不是米家授权过期。只读边界检查必须同时获得 401（正确 Host 的无令牌请求）和两个 403（陌生 Host、陌生 Origin），不发送设备操作；随后仍需核对同户只读令牌与 MCP 版本、工具列表。`startup.py plan/run/verify` 端口不符统一退出 78；正确端口下 root 仍禁止 plan/run（退出 2）。🧪 独立 Demo 默认关闭，记忆亮度 40%、风速 25%，先确认模拟开机再验收数值调节；不影响真实家电。详见 [原生启动与恢复](STARTUP.md)。
 
+## 🛡️ v0.15.0 · 双重规格复核与 App 对账进度
+
+- 🔍 对已知精确 `zhimi.airpurifier.v6` v1 公开规格，离线再次校验风档/模式原始码（0、1、2）；历史审计即使写有有效回执也不能绕过。其他型号或规格版本只做形状检查，明确未复核枚举，不猜含义或百分比。
+- 📊 私有工作清单新增设备对账进度和已确认同台设备的功能审核计数；身份未确认、功能待检查、已检查及未提供工作表分别展示。
+- 🔒 原始值不输出、旧 v1 工作表不迁移、不访问上游、不重试或控制家电。详见 [离线复核](CAPABILITY_MATRIX.md)。
+
 ## 🧭 v0.14.0 · 设备覆盖排查工作台
 
 - 📋 [私有设备复核清单](CAPABILITY_MATRIX.md)：从同户既有审计页与对应登记配置离线生成有序清单，网关依赖、离线、上游超时、规格与别名、回执缺口和未采样逐台区分。无需重扫。
@@ -158,7 +164,7 @@ python3 startup.py verify --config ./config/config.json --port 9271
 
 ## 🎯 迈向 1.0.0
 
-当前 **0.14.0** 是增强试用阶段。优先完善剩余未知/不可用回执的型号诊断、真实设备与 App 对照、查询耗时和恢复验证、低风险控制闭环，以及四平台真实部署。不把模拟、CI 或 MCP 连通性当成真实设备控制验收。现有只读模式与安全护栏始终保留。
+当前 **0.15.0** 是增强试用阶段。优先完善剩余未知/不可用回执的型号诊断、真实设备与 App 对照、查询耗时和恢复验证、低风险控制闭环，以及四平台真实部署。不把模拟、CI 或 MCP 连通性当成真实设备控制验收。现有只读模式与安全护栏始终保留。
 
 ---
 
@@ -186,7 +192,7 @@ python3 startup.py verify --config ./config/config.json --port 9271
 - 🪶 [原生局域网 MIoT](MIOT_NATIVE.md)：不需要账号云登录或 HA，只对用户已获授权的具体 IP、令牌和精确型号进行只读探测。普通灯/风扇可明确逐设备批准支持的控制；温湿度、空气质量等扩展状态只读。实际兼容性取决于设备与网络。
 - 📟 终端新增全屋状态分页、按房间筛选、支持能力检查、可选现场手动控制菜单；所有控制前再检查能力并让操作者确认，不直接打开写权限。
 
-## ✅ v1.0.0 正式版验收路线（当前仍为 0.14.0）
+## ✅ v1.0.0 正式版验收路线（当前仍为 0.15.0）
 
 不以模拟通过代替真实设备验收；对照米家 App 的每个家庭与设备类别，记录**目录覆盖、状态回执、已验证控制、真实功能**四种不同证据。未知、离线、不支持或未授权设备不能从分母偷偷删除。
 

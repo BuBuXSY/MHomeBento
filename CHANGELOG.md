@@ -1,5 +1,10 @@
 # 📝 Changelog
 
+## 0.15.0
+- Independently revalidate raw purifier fan-level and mode codes for the exact public zhimi-v6:1 specimen in all offline matrix/App/worklist paths, including legacy receipts. Invalid evidence fails closed; unrecognized revisions remain explicitly shape-only.
+- Anonymous device review progress and confirmed-only feature visibility counts, plus per-field enum recheck classes in the private worklist; preserve prior audit and worksheet formats, no raw values or upstream calls.
+- Bilingual README and upgrade/capability documentation synchronized; no new writes, authorization or physical acceptance claims.
+
 ## 0.14.0
 - Owner-local, preview-only prioritized device review worklist from validated existing audit pages and selected community enrollment; optional existing v1 App worksheet. Distinguish exact field evidence, upstream errors, metadata exclusions, unreviewed and unsampled rows. New private file only; anonymous stdout; no raw values, device names, upstream IDs, account or provider queries.
 - App reconciliation credits exact purifier raw fan-level code receipts without inferring percentage or physical control. Reject non-integer or out-of-bounds purifier enum values; distinguish legacy evidence without exact receipt. No worksheet-key migration.
