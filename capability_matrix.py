@@ -148,6 +148,8 @@ def observations(record):
             enum = name in ENUM_FIELDS.values() or name in APPLIANCE_ENUM_FIELDS or name.endswith("_code")
             valid = type(value) is bool if boolean else type(value) in (int,bool) if enum else (
                 type(value) in (int, float) and math.isfinite(value) and abs(value) <= 1e9)
+            if name in {"purifier_fan_level_code","purifier_mode_code"}:
+                valid=type(value) is int and -65536<=value<=65535
             if valid and (type(value) is bool or abs(value) <= 1e9) and record["status"] == "reported":
                 found.add(name)
             considered.add(name)
@@ -784,7 +786,7 @@ APP_PROFILES={
     "fan":{"power_read":reading("power_state"),"fan_speed_read":reading(),"power_control":controlling("power"),
            "fan_speed_percentage_control":controlling("percentage"),"oscillation_control":controlling(),"mode_control":controlling()},
     "air-purifier":{"power_read":reading("power_state"),"pm25_read":reading("pm25"),"pm10_read":reading(),
-                    "humidity_read":reading("humidity"),"filter_life_read":reading("filter_life_percent"),"fan_speed_read":reading(),
+                    "humidity_read":reading("humidity"),"filter_life_read":reading("filter_life_percent"),"fan_speed_read":reading("purifier_fan_level_code"),
                     "power_control":controlling("power"),"fan_speed_percentage_control":controlling("percentage"),
                     "purifier_mode_control":controlling(),"filter_reset_control":controlling()},
     "climate":{"power_read":reading("power_state"),"room_temperature_read":reading("temperature"),
@@ -1020,7 +1022,14 @@ def app_read_evidence(backend,kind,category,row,field):
                     if len(valid)==len(observed_channel_fields) and row["status"]=="reported":
                         return "typed_observation_reported"
                     return "partial_typed_observation"
-        elif field in found:return "typed_observation_reported"
+        elif field in found:
+            if field=="purifier_fan_level_code":
+                # Same v1 App feature key, but a verified raw enum is not
+                # percentage, RPM, human-readable mode or physical parity.
+                return ("raw_level_code_reported_not_percentage"
+                        if fields.get(field,{}).get("status")=="valid_property_value"
+                        else "raw_level_observation_without_exact_receipt")
+            return "typed_observation_reported"
         elif field in partial:return "partial_typed_observation"
     if not mapped:return "read_not_implemented_in_current_community_gateway"
     if row["status"]=="unavailable":return "gateway_unavailable"
@@ -1171,6 +1180,121 @@ def create_app_worksheet(path,pages,config):
             "note":"Blank local worksheet only; review App without pressing controls. "
                    "Keep it private. No identifier, path, value or account evidence exported."}
 
+# Private worklist: the same validated audit and optional existing v1 App
+# worksheet, no credentials, provider, network, or action execution.
+REVIEW_ORDER = (
+    "check_gateway_environment", "review_owner_authorization",
+    "review_gateway_or_provider_connection", "check_directory_offline",
+    "review_provider_timeout", "review_provider_error",
+    "review_public_spec_or_alias", "review_missing_or_invalid_receipt",
+    "review_unclassified_or_legacy_evidence", "collect_typed_sample_when_authorized",
+    "not_sampled", "reported_without_counted_issue",
+)
+
+def review_member(row):
+    if row is None:
+        return "not_sampled"
+    # aggregate/app_owner_context already validated all row counts and the
+    # finite field classification. Use the SAME decision rule as the matrix.
+    diag={k:v for k,v in row.get("read_diagnostic_counts",{}).items()
+          if k in DIAGNOSTIC_COUNTS and integer(v,0,10)}
+    return coverage_action((row["status"],None,None,observations(row),diag,
+                            row.get("provider_failure_reasons",{}),
+                            row.get("field_diagnostics",{}),row.get("read_reason"),
+                            row.get("read_failure_category")))
+
+def review_worklist(pages,config,worksheet=None):
+    matrix,roster,rows=app_owner_context(pages,config)
+    require(matrix["backend"]=="community_cloud")
+    if worksheet is not None:
+        try:
+            reviewed=validate_app_worksheet(worksheet,matrix,roster)
+        except (ValueError,TypeError,KeyError,AttributeError):
+            raise AppChecklistError("app_worksheet_stale_or_invalid") from None
+    else:
+        reviewed={}
+    tasks=[]
+    counts=Counter()
+    app_states=Counter()
+    read_evidence=Counter()
+    control_evidence=Counter()
+    for ident,item in roster.items():
+        row=rows.get(ident)
+        action=review_member(row)
+        counts[action]+=1
+        review=reviewed.get(ident)
+        state=review["app_device_status"] if review is not None else "worksheet_not_supplied"
+        app_states[state]+=1
+        entry={"id":ident,"kind":item["group"][0],"category":item["group"][1],
+               "model":item["group"][2],"spec_version":item["group"][3],
+               "app_feature_profile":item["group"][4],
+               "audit_status":row["status"] if row is not None else "not_sampled",
+               "next_check":action,"app_device_review":state,
+               "field_issues":{},"unreviewed_app_features":[],
+               "app_visible_read_evidence":{},"app_visible_control_evidence":{}}
+        if row is not None:
+            for f,d in sorted(row.get("field_diagnostics",{}).items()):
+                if d["status"] in VALID_RECEIPTS:
+                    continue
+                # Only enumerations validated by checked_field_diagnostics;
+                # deliberately no values or raw provider error text.
+                entry["field_issues"][f]={k:d[k] for k in
+                    ("status","detail","provider_reason","provider_reason_basis") if k in d}
+            if row.get("read_failure_category") is not None:
+                entry["read_failure_category"]=row["read_failure_category"]
+            if row.get("read_reason") is not None:
+                entry["read_reason"]=row["read_reason"]
+            if row.get("provider_failure_reasons"):
+                entry["provider_failure_reason_counts"]=dict(sorted(row["provider_failure_reasons"].items()))
+        if state=="confirmed_same_device":
+            for feature,(mode,field,op) in sorted(item["features"].items()):
+                app_state=review["features"][feature]
+                if app_state=="unreviewed":
+                    entry["unreviewed_app_features"].append(feature)
+                elif app_state=="visible_in_app":
+                    if mode=="read":
+                        evidence=app_read_evidence(matrix["backend"],item["group"][0],item["group"][1],row,field)
+                        entry["app_visible_read_evidence"][feature]=evidence
+                        read_evidence[evidence]+=1
+                    else:
+                        evidence,_=app_control_evidence(matrix["backend"],item["group"][0],item,row,op,False)
+                        entry["app_visible_control_evidence"][feature]=evidence
+                        control_evidence[evidence]+=1
+        tasks.append(entry)
+    tasks.sort(key=lambda e:(REVIEW_ORDER.index(e["next_check"]),e["id"]))
+    require(sum(counts.values())==len(roster)==sum(app_states.values()))
+    require(counts["not_sampled"]==matrix["enrolled_total"]-matrix["audited_devices"])
+    require(all(counts[k]==matrix["coverage_review"]["prioritized_row_counts"][k]
+                for k in COVERAGE_ACTIONS))
+    summary={"schema_version":1,"status":"private_device_review_worklist_created",
+             "enrolled_rows":len(roster),"audited_rows":matrix["audited_devices"],
+             "audit_complete_for_enrolled_scope":matrix["complete_for_enrolled_scope"],
+             "next_check_counts":{k:counts[k] for k in REVIEW_ORDER},
+             "owner_app_device_review_counts":dict(sorted(app_states.items())),
+             "owner_app_worksheet_supplied":worksheet is not None,
+             "owner_app_inventory_review_complete":bool(worksheet and worksheet["app_inventory_review_complete"]),
+             "app_visible_read_evidence_counts":dict(sorted(read_evidence.items())),
+             "app_visible_control_evidence_counts":dict(sorted(control_evidence.items())),
+             "network_calls":0,"control_commands_sent":0,"physical_verification":False,
+             "note":"Offline advisory worklist only. Counts describe captured audit and owner-reported App visibility, not failure root cause or live capability. No automatic retry, control, or configuration edit."}
+    private={**summary,"record_type":"owner_private_device_review_worklist",
+             "devices":tasks,"template_contains_private_local_ids":True}
+    return summary,private
+
+def create_review_worklist(path,pages,config,worksheet=None):
+    # Exclusive guarded local output; do not overwrite worksheets, configs,
+    # or existing audit pages, and never print this private file's contents.
+    path=Path(path)
+    require(path.is_absolute() and path.parent.resolve(strict=True)==path.parent
+            and not str(path).startswith(chr(92)) and not path.exists() and not path.is_symlink())
+    verify_private(path.parent,directory=True)
+    summary,private=review_worklist(pages,config,worksheet)
+    payload=json.dumps(private,ensure_ascii=False,indent=2,allow_nan=False)
+    require(len(payload.encode("utf-8"))<=MAX_FILE)
+    write_private_new(path,payload)
+    verify_private(path)
+    return summary
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--audit", action="append",type=Path,required=True,
@@ -1187,10 +1311,13 @@ def main():
     app=p.add_mutually_exclusive_group()
     app.add_argument("--new-app-checklist",type=Path,help="Create a blank worksheet in a new owner-private local file")
     app.add_argument("--app-checklist",type=Path,help="Compare completed owner-private App worksheet with audit; aggregate output only")
+    app.add_argument("--new-review-worklist",type=Path,help="Create a prioritized, private offline device review worklist in a NEW file")
+    p.add_argument("--review-app-checklist",type=Path,help="Optional existing v1 private App worksheet for the new review worklist")
     args = p.parse_args()
     try:
         require(1 <= len(args.audit) <= MAX_PAGES)
-        app_mode=args.new_app_checklist is not None or args.app_checklist is not None
+        app_mode=any(f is not None for f in (args.new_app_checklist,args.app_checklist,args.new_review_worklist))
+        require(args.review_app_checklist is None or args.new_review_worklist is not None)
         require(app_mode==(args.app_owner_config is not None))
         if app_mode:
             require(not args.previous_audit and args.previous_community_config is None and not args.match_same_enrollment
@@ -1203,13 +1330,17 @@ def main():
         else:
             require(args.previous_community_config is None and not args.match_same_enrollment)
         paths = args.audit + (args.previous_audit or []) + [
-            f for f in (args.community_config,args.previous_community_config,args.coverage,args.app_owner_config,args.app_checklist) if f is not None]
+            f for f in (args.community_config,args.previous_community_config,args.coverage,args.app_owner_config,args.app_checklist,args.review_app_checklist) if f is not None]
         require(sum(f.stat().st_size for f in paths) <= MAX_INPUT_BYTES)
         pages=[read_private_json(f) for f in args.audit]
         config=read_private_json(args.community_config) if args.community_config else None
         if app_mode:
             owner=read_private_json(args.app_owner_config)
-            if args.new_app_checklist:
+            if args.new_review_worklist:
+                review=read_private_json(args.review_app_checklist) if args.review_app_checklist else None
+                report=create_review_worklist(args.new_review_worklist,pages,owner,review)
+                ok=True
+            elif args.new_app_checklist:
                 report=create_app_worksheet(args.new_app_checklist,pages,owner)
                 ok=True
             else:

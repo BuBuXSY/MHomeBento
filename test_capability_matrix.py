@@ -720,6 +720,61 @@ class AppParityTests(unittest.TestCase):
                 row["features"]={f:"visible_in_app" for f in row["features"]}
         return sheet
 
+    def test_purifier_app_fan_read_is_raw_code_not_percentage(self):
+        cfg,p=self.community_fixture()
+        row=p["devices"][2]
+        row.update(status="reported",read_reason="reported",
+                   read_observation={"state":"measurement","attributes":{"purifier_fan_level_code":2}},
+                   read_diagnostic_counts={"valid_property_value":1},
+                   field_diagnostics={"purifier_fan_level_code":{"status":"valid_property_value"}})
+        p["counts"]={k:sum(r["status"]==k for r in p["devices"]) for k in c.STATUS}
+        sheet=self.owner_sheet(p,cfg)
+        summary,private=c.review_worklist([p],cfg,sheet)
+        item=next(x for x in private["devices"] if x["id"]=="private_purifier")
+        self.assertEqual(item["app_visible_read_evidence"]["fan_speed_read"],"raw_level_code_reported_not_percentage")
+        self.assertEqual(summary["app_visible_read_evidence_counts"]["raw_level_code_reported_not_percentage"],1)
+        bad=copy.deepcopy(p);bad["devices"][2]["read_observation"]["attributes"]["purifier_fan_level_code"]=True
+        with self.assertRaises(c.MatrixError):
+            c.aggregate([bad],cfg)
+        legacy=copy.deepcopy(p);legacy["devices"][2].pop("field_diagnostics")
+        report=c.app_parity([legacy],cfg,sheet)
+        purifier=next(g for g in report["groups"] if g["app_feature_profile"]=="air-purifier")
+        self.assertEqual(purifier["features"]["fan_speed_read"]["gateway_evidence_counts"],
+                         {"raw_level_observation_without_exact_receipt":1})
+
+    def test_review_worklist_prioritizes_exact_rows_without_values(self):
+        cfg,p=self.community_fixture()
+        sheet=self.owner_sheet(p,cfg)
+        with patch("community_backend.MijiaProvider",side_effect=AssertionError("no provider")), \
+             patch("community_backend.public_spec_metadata",side_effect=AssertionError("no live spec")), \
+             patch("mhomebento.Gateway",side_effect=AssertionError("no gateway")):
+            summary,private=c.review_worklist([p],cfg,sheet)
+        self.assertEqual(summary["enrolled_rows"],5)
+        self.assertEqual(summary["audited_rows"],4)
+        self.assertEqual(sum(summary["next_check_counts"].values()),5)
+        self.assertFalse(summary["audit_complete_for_enrolled_scope"])
+        self.assertEqual([x["next_check"] for x in private["devices"]],
+                         ["check_directory_offline","review_provider_timeout","review_public_spec_or_alias",
+                          "collect_typed_sample_when_authorized","not_sampled"])
+        timeout=private["devices"][1]
+        self.assertEqual(timeout["field_issues"]["property:relative-humidity"]["provider_reason"],"reported_timeout")
+        self.assertEqual(timeout["app_visible_read_evidence"]["humidity_read"],"provider_field_read_error")
+        self.assertEqual(timeout["app_visible_control_evidence"]["cooling_temperature_control"],"backend_strictly_read_only")
+        self.assertEqual(summary["owner_app_device_review_counts"],{"confirmed_same_device":4,"identity_uncertain":1})
+        self.assertEqual(summary["network_calls"],0)
+        self.assertEqual(summary["control_commands_sent"],0)
+        self.assertNotIn("private_",json.dumps(summary).replace("private_device_review_worklist_created",""))
+        for secret in ("PRIVATE_DID","PRIVATE_ROOM","PRIVATE_NAME","PRIVATE_AUTH_FOLDER","PRIVATE_HOUSEHOLD","binding_salt","local_binding_receipt","read_observation"):
+            self.assertNotIn(secret,json.dumps(private))
+        empty_summary,empty_private=c.review_worklist([p],cfg)
+        self.assertEqual(empty_summary["owner_app_device_review_counts"],{"worksheet_not_supplied":5})
+        self.assertEqual(empty_summary["app_visible_read_evidence_counts"],{})
+        self.assertTrue(all(not x["app_visible_read_evidence"] for x in empty_private["devices"]))
+        stale=copy.deepcopy(cfg)
+        stale["devices"][0]["community_did"]="DifferentDID"
+        with self.assertRaisesRegex(c.AppChecklistError,"app_worksheet_stale_or_invalid"):
+            c.review_worklist([p],stale,sheet)
+
     def test_app_parity_partial_evidence_priority_appliances(self):
         cfg,p=self.community_fixture()
         with patch("community_backend.MijiaProvider",side_effect=AssertionError("no provider allowed")), \
@@ -885,6 +940,32 @@ class MatrixCLITests(unittest.TestCase):
             self.assertEqual(self.run_cli("--audit",new,"--previous-audit",old).returncode,2)
         self.gateway.backend.set.assert_not_called()
 
+
+    def test_review_worklist_cli_private_new_and_no_overwrite(self):
+        fixture=AppParityTests();cfg,p=fixture.community_fixture()
+        conf=self.root/"work-owner.json";audit=self.root/"work-audit.json";sheet=self.root/"work-sheet.json"
+        for path,obj in ((conf,cfg),(audit,p),(sheet,fixture.owner_sheet(p,cfg))):
+            write_private_new(path,json.dumps(obj))
+        plan=self.root/"worklist.json"
+        args=("--audit",audit,"--app-owner-config",conf,"--new-review-worklist",plan,
+              "--review-app-checklist",sheet)
+        result=self.run_cli(*args)
+        self.assertEqual(result.returncode,0,result.stderr)
+        summary=json.loads(result.stdout)
+        self.assertEqual(summary["next_check_counts"]["review_provider_timeout"],1)
+        self.assertEqual(summary["next_check_counts"]["not_sampled"],1)
+        self.assertNotIn("private_ac",result.stdout+result.stderr)
+        self.assertNotIn(str(plan),result.stdout+result.stderr)
+        private=plan.read_text(encoding="utf-8")
+        self.assertIn("private_ac",private)
+        self.assertNotIn("PRIVATE_DID",private)
+        self.assertNotIn("PRIVATE_NAME",private)
+        if os.name!="nt":self.assertEqual(plan.stat().st_mode&0o077,0)
+        self.assertEqual(self.run_cli(*args).returncode,2)
+        self.assertEqual(plan.read_text(encoding="utf-8"),private)
+        self.assertEqual(self.run_cli("--audit",audit,"--review-app-checklist",sheet).returncode,2)
+        self.assertEqual(self.run_cli("--audit",audit,"--app-owner-config",conf,"--new-review-worklist",sheet).returncode,2)
+        self.gateway.backend.set.assert_not_called()
 
     def test_app_checklist_cli_private_template_and_aggregate(self):
         fixture=AppParityTests()

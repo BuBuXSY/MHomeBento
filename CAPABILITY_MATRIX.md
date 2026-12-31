@@ -486,3 +486,25 @@ Community matrix outputs `coverage_review` and each group's `coverage_action_cou
 优先检查按证据归类：明确的网关依赖问题→隔离测试环境，授权报告→所有者检查已有授权，目录报告离线→设备在线性检查，读链路失败→连接诊断，报告超时→保留上游证据并选择性排查，其他上游错误→核对分类，规格缺失/别名冲突→核对精确公开规格，缺失/空值/类型错误→回执检查，未采样或旧证据不足→后续经授权收集，已报告且未计入问题→仅代表这份快照。不是根因判定，不建议重新扫码或重试设备，除非所有者明确选择。
 
 For the purifier profile, raw fan-level and mode codes, typed temperature/humidity and filter receipts are separable; filter-life App feature visibility uses the existing worksheet key, without changing worksheet v1 or claiming App reconciliation. Older generic `property:` evidence remains accepted. For two homes, keep independent audit/config inputs and compare anonymous counts separately; do not join unrelated rosters or export private IDs.
+
+
+## 🧭 私有设备复核清单 / Private device review worklist (v0.14.0)
+
+For an existing **community_cloud** household, use the original owner-private audit JSON pages and matching full enrollment config. Partial pages are supported only when the audit matching scope is the full enrollment; missing rows are explicitly `not_sampled`. The existing owner App v1 worksheet is optional and must match the current enrolled bindings. Do not copy an unverified or stale worksheet to another home. No network, account, provider, or device access.
+
+```sh
+python3 capability_matrix.py \
+  --audit /absolute/private/home/page0.json \
+  --audit /absolute/private/home/page5.json \
+  --app-owner-config /absolute/private/home/config.json \
+  --new-review-worklist /absolute/private/home/review-worklist.json
+```
+
+If an existing reviewed v1 App checklist is available, add `--review-app-checklist /absolute/private/home/app-checklist.json`. This does not write or migrate the original worksheet. A new file inside an existing verified-private directory is required; an existing path, unsafe permissions, symlink, mismatched scope or stale App binding is refused. Successful creation exits 0 even with unresolved issues; invalid input exits 2. The worklist is advisory, **not an executable action list**.
+
+- `next_check_counts` contains one disjoint next check for every enrolled row, including the separately unsampled rows. It reconciles with the original audited `coverage_review`. Prioritize environment, authorization, connection, directory offline, upstream timeouts/errors, verified specification/alias exclusions and missing receipts in that order.
+- The private per-device rows contain only local enrollment ID, public-looking model/category labels and finite field diagnostics (including exact field timeout reason when captured). No raw error text, reading values, upstream DID, name, room, credentials, tokens or account lookup. Keep this file private. Only the anonymous counts go to stdout; they are counts of historical evidence, not new scans or proof of cause.
+- If an App worksheet is supplied, the tool validates its exact local identity binding and owner attestation through the existing worksheet validator. Only confirmed same-device rows contribute App-visible feature evidence; unreviewed or ambiguous devices remain separate. Counts for read and control visibility are separate feature-row counts, not distinct devices or verified controls. A purifier `fan_speed_read` may now report `raw_level_code_reported_not_percentage` with a typed integer value and exact receipt, or `raw_level_observation_without_exact_receipt` for legacy observations. An enum code does not establish speed percentage, RPM, App equality or real action.
+- 先在本地私密清单定位异常字段，再由所有者在米家 App 查看对应设备是否在线、功能是否可见；不按键、不批量重试、不刷新授权、不自动修复。上游超时与规格未声明的检查路径不同；历史超时不是当前故障或已验证根因。与其他家庭的历史记录分别核对。
+
+`--new-review-worklist` cannot be combined with snapshot comparison, coverage input or the other App report modes. Existing audit, comparison and App worksheet schemas remain compatible. Output stays bounded by the existing private JSON limit.
