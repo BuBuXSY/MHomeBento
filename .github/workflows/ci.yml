@@ -75,12 +75,9 @@ jobs:
           sh install.sh --prefix "$DEST-independent" --standalone --apply
           test ! -e "$DEST-independent/config/control.token"
           python "$DEST-independent/mhomebento.py" check --config "$DEST-independent/config/config.json"
-  desktop-native:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  desktop-native-macos:
+    name: desktop-native (macos-latest)
+    runs-on: macos-latest
     env:
       PYTHONUTF8: '1'
     steps:
@@ -93,7 +90,6 @@ jobs:
       - name: Native credential, terminal, scoped grant and actual MCP SDK tests
         run: python run_tests.py test_platform test_terminal test_scoped test_remote test_standalone test_maintenance test_status_watch test_package_editions test_miot_enrollment test_community_backend test_community_setup test_native_grant test_startup test_independent_v011 test_capability_matrix test_control_acceptance test_event_history test_scene_preview test_daily_profile test_compatibility.CompatibilityTests.test_real_sdk_stdio_to_http_bridge
       - name: macOS install and staged upgrade
-        if: runner.os == 'macOS'
         shell: bash
         run: |
           DEST="$(mktemp -d)/mhomebento"
@@ -133,8 +129,30 @@ jobs:
           sh install.sh --prefix "$DEST-independent" --standalone --apply
           test ! -e "$DEST-independent/config/control.token"
           python "$DEST-independent/mhomebento.py" check --config "$DEST-independent/config/config.json"
+  windows-native-shards:
+    name: windows-native (shard ${{ matrix.shard }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: '1'
+            selectors: test_maintenance test_terminal test_startup test_daily_profile
+          - shard: '2'
+            selectors: test_platform test_scoped test_remote test_standalone test_status_watch test_package_editions test_miot_enrollment test_community_backend test_community_setup test_native_grant test_independent_v011 test_capability_matrix test_control_acceptance test_event_history test_scene_preview test_compatibility.CompatibilityTests.test_real_sdk_stdio_to_http_bridge
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install only official-route test dependencies
+        run: python -m pip install -r requirements-test.txt
+      - name: Native test shard
+        run: python run_tests.py ${{ matrix.selectors }}
       - name: Windows install and staged upgrade
-        if: runner.os == 'Windows'
+        if: matrix.shard == '1'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -165,6 +183,16 @@ jobs:
           if (Test-Path -LiteralPath "$independent\config\control.token") { throw 'Unexpected control credential' }
           python -X utf8 "$independent\mhomebento.py" check --config "$independent\config\config.json"
           if ($LASTEXITCODE -ne 0) { throw 'Standalone runtime check failed' }
+  desktop-native-windows-gate:
+    name: desktop-native (windows-latest)
+    runs-on: ubuntu-latest
+    needs: windows-native-shards
+    if: ${{ always() }}
+    steps:
+      - name: Require both Windows test shards and installer smoke
+        env:
+          SHARDS_RESULT: ${{ needs.windows-native-shards.result }}
+        run: test "$SHARDS_RESULT" = success
   busybox-shell:
     runs-on: ubuntu-latest
     steps:

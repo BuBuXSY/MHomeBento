@@ -14,6 +14,42 @@ credentials, account authorization, scene execution or cloud write is added.
 该设备的具体操作权限并准备控制凭证。既有 read.token 不能执行此验收；绝不因此升级其
 权限。使用独立私有控制凭证，确保凭证不是聊天消息或共享日志的一部分。
 
+## 0. 🧭 真实设备就绪检查 / Read-only readiness (v0.16.0)
+
+先只选择一台能现场观察的普通灯；无 HA 的用户先按
+[MIoT_NATIVE.md](MIOT_NATIVE.md) 使用已合法持有的精确设备令牌、IP 和型号创建
+隔离只读 LAN 配置。不要修改原两套社区网关，也不要从社区云读值推断可写。
+在所有者本机、确认这台设备属于自己后，仅对该 ID 执行：
+
+```sh
+python3 control_acceptance.py --readiness --url http://127.0.0.1:9271/mcp \
+  --read-token-file ./config/read.token --device example_lamp
+```
+
+仅使用独立 read.token；不允许 --target、--apply、control.token 或远端地址。
+检查 MCP 握手、只读工具目录、精确设备身份、报告状态及当前检测到的布尔电源能力。
+不扫描、无控制请求，不返回设备名/ID/房间/地址、状态值或凭证。需要时独立读取
+两次，不能把读数当物理效果或授权。社区云直接报告
+`community_read_only_no_control_path`，不访问设备；独立空网关报告
+`authorization_pending`。Demo 必须显式 --demo，结果为 `simulation_readiness_only`。
+真实后端只有 `ready_for_owner_grant_review` 表示可以进入所有者审核，**不是已授权、
+已控制或物理验收成功**。状态不明、能力不明、身份冲突、令牌角色错误即停止。
+退出 0 仅代表所选路径就绪；1 是未就绪；2 是参数/本机凭证拒绝。
+
+就绪后由主人另行确认一个设备的 power 权限（LAN 见 native_grant.py 的新私有预览），
+在隔离环回网关执行下方单次操作；检查原米家网关不变。首轮只做电源开/关，各次
+分别由本人确认，再根据准确读回逐项评估亮度和色温；没有合法 LAN 令牌或支持
+的直连设备则记录 blocked，不尝试提取凭据、启用云写或安装 HA 作为默认替代。
+真实回执只有 `owner_observed_match` 才记录所有者报告的电源变化一致；
+数值结果仅为 App/网关设置一致。不能把就绪、模拟或历史记录计作完成。
+
+For the first field pilot, check one owner-selected exact ordinary light through
+a loopback read-only gateway. Community cloud stops before device queries.
+A ready result means grant review may be considered, not control permission or
+physical verification. Only after separate owner approval of a specific operation
+use the existing interactive command below; no credential extraction, cloud write,
+automatic retry, production migration or remote AI action.
+
 ## 1. 本机只读预检 / Local preview (default)
 
 在安装代码目录、已启动的本机网关所在主机执行（替换为真实精确 ID、私有路径和端口）：

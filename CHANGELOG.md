@@ -1,5 +1,10 @@
 # 📝 Changelog
 
+## 0.16.0
+- Add one-device, read-token-only loopback control-readiness check. Stop read-only community and unauthorized standalone before appliance queries; distinguish exact state and detected boolean capability, never actual permission, control or physical verification. No new permissions, scanning, writes, credential extraction or remote actuation.
+- Document first physical lamp pilot with owner-attested App and physical power observations, separate consent for native grant and each operation, preserving original read-only deployments.
+- Trial balanced Windows test shards in parallel with identical selector coverage and one installer smoke; retain the existing macOS and Windows check names, Windows gate requires both shards. Bilingual README and field acceptance guide updated. Actual appliance acceptance still pending.
+
 ## 0.15.0
 - Independently revalidate raw purifier fan-level and mode codes for the exact public zhimi-v6:1 specimen in all offline matrix/App/worklist paths, including legacy receipts. Invalid evidence fails closed; unrecognized revisions remain explicitly shape-only.
 - Anonymous device review progress and confirmed-only feature visibility counts, plus per-field enum recheck classes in the private worklist; preserve prior audit and worksheet formats, no raw values or upstream calls.
