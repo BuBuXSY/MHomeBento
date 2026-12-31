@@ -53,6 +53,73 @@ class PilotTests(unittest.TestCase):
         link = link or pilot.PilotLink(self.url, self.control, demo=True)
         return pilot.run_pilot(link, self.device, desired, apply=True, ask=answer, show=lambda _: None)
 
+    def readiness_cli(self, *args, token=None, device=None, demo=True):
+        cmd = [sys.executable, str(Path(pilot.__file__).resolve()), "--url", self.url,
+               "--read-token-file", str(token or self.read), "--device", device or self.device,
+               "--readiness"] + (["--demo"] if demo else []) + list(args)
+        return subprocess.run(cmd, capture_output=True, encoding="utf-8", timeout=30,
+                              env=dict(os.environ, PYTHONUTF8="1"))
+
+    def test_readiness_actual_loopback_only_read_token_and_anonymous_receipt(self):
+        proc = self.readiness_cli()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        r = json.loads(proc.stdout)
+        self.assertEqual(r["status"], "simulation_readiness_only")
+        self.assertTrue(r["exact_device_state_verified"])
+        self.assertTrue(r["power_capability_detected"])
+        self.assertFalse(r["physical_verification"])
+        self.assertFalse(r["control_permission_verified"])
+        self.assertEqual(r["control_commands_sent"], 0)
+        for secret in (self.device, "客厅", self.read.read_text().strip(), self.url):
+            self.assertNotIn(secret, proc.stdout)
+        for args, kwargs in ((("--apply",), {}), (("--target", "on"), {}),
+                             ((), {"token": self.control}), ((), {"demo": False}),
+                             ((), {"device": "room_temperature"})):
+            self.assertNotEqual(self.readiness_cli(*args, **kwargs).returncode, 0)
+        self.gateway.backend.set.assert_not_called()
+
+    def test_readiness_community_and_standalone_stop_before_any_device_query(self):
+        for backend, status in (("community_cloud", "community_read_only_no_control_path"),
+                                ("mijia_cloud", "community_read_only_no_control_path"),
+                                ("standalone", "authorization_pending")):
+            with self.subTest(backend=backend):
+                link = MagicMock()
+                link.check.return_value = {"gateway": {"backend": backend, "simulated": False}}
+                r = pilot.inspect_readiness(link, self.device)
+                self.assertEqual(r["status"], status)
+                self.assertEqual(r["control_commands_sent"], 0)
+                self.assertFalse(r["exact_device_state_verified"])
+                link.remote_tool.assert_not_called()
+
+    def test_readiness_exact_native_or_ha_evidence_no_write_and_drift_refused(self):
+        for backend in ("miot_lan", "ha"):
+            target = {"id": self.device, "kind": "light", "backend": backend,
+                      "name": "Private test light", "room": "Private test room", "allowed_ops": []}
+            compat = {"device": target, "write_access": False, "currently_verified_operations": {},
+                      "physical_verification": False, "read_status": "reported",
+                      "detected_operations": {"power": {"type": "boolean"}}}
+            observed = {"device": target, "state": "off"}
+            for override, expected in (({}, "ready_for_owner_grant_review"),
+                                       ({"state": "unknown"}, "device_read_unverified"),
+                                       ({"device": dict(target, id="wrong")}, "device_read_unverified")):
+                link = MagicMock()
+                link.check.return_value = {"gateway": {"backend": backend, "simulated": False,
+                                                        "scope": pilot.REAL_BACKENDS[backend]}}
+                link.decode_tool.side_effect = [compat, dict(observed, **override)]
+                r = pilot.inspect_readiness(link, self.device)
+                self.assertEqual(r["status"], expected)
+                self.assertFalse(r["control_permission_verified"])
+                self.assertEqual(r["control_commands_sent"], 0)
+                self.assertEqual([c.args[0] for c in link.remote_tool.call_args_list],
+                                 ["get_device_compatibility", "get_device_state"])
+                self.assertNotIn("Private", json.dumps(r))
+            link = MagicMock()
+            link.check.return_value = {"gateway": {"backend": backend, "simulated": False,
+                                                    "scope": pilot.REAL_BACKENDS[backend]}}
+            link.decode_tool.side_effect = [dict(compat, detected_operations={}), observed]
+            self.assertEqual(pilot.inspect_readiness(link, self.device)["status"],
+                             "power_capability_unverified")
+
     def test_actual_cli_preview_is_read_only_and_sanitized(self):
         p = self.cli()
         self.assertEqual(p.returncode, 0, p.stderr)

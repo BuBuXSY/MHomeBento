@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib import request, parse, error
 from private_files import PrivateFileError, verify_private, private_directory, write_private_new
 
-VERSION = "0.15.0"
+VERSION = "0.16.0"
 MAX_BODY = 65536
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 DOMAINS = {"light", "fan", "climate", "sensor", "binary_sensor", "vacuum", "cover", "humidifier", "media_player", "air_purifier", "switch"}

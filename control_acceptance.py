@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from mhome import ManualControlLink, safe
-from mcp_client import LinkError
+from mcp_client import LinkError, ReadLink
 from mhomebento import ID_RE, COOLDOWN_TEXT, COOLDOWN_META_KEY
 
 KINDS = {"light", "fan"}
@@ -113,6 +113,73 @@ def local_endpoint(url):
             or u.query or u.fragment or u.port is None):
         raise LinkError("Use an exact numeric loopback MCP address including its port")
     return url
+
+
+def inspect_readiness(link, device, *, demo=False):
+    """One exact read-only candidate; no writes, grants, discovery or raw data."""
+    if not isinstance(device, str) or not ID_RE.fullmatch(device):
+        raise ValueError("Invalid exact enrolled device ID")
+    receipt = {"schema_version": 1, "kind": "control_readiness",
+               "status": "read_connection_unverified", "backend": None,
+               "simulation": demo, "read_connection_verified": False,
+               "exact_device_state_verified": False, "power_capability_detected": False,
+               "control_permission_verified": False, "physical_verification": False,
+               "control_commands_sent": 0}
+    try:
+        report = link.check(expected_role="read_only")
+        info = report["gateway"]
+        backend = info.get("backend")
+        scope = info.get("scope")
+        if backend not in {"standalone", "community_cloud", "mijia_cloud", "miot_lan", "ha", "demo"}:
+            return receipt
+        receipt.update(backend=backend, read_connection_verified=True)
+        if demo != (backend == "demo") or info.get("simulated") is not demo:
+            receipt["status"] = "mode_mismatch"
+            return receipt
+        if backend == "standalone":
+            receipt["status"] = "authorization_pending"
+            return receipt
+        if backend in {"community_cloud", "mijia_cloud"}:
+            receipt["status"] = "community_read_only_no_control_path"
+            return receipt
+        if scope != ("simulation" if demo else REAL_BACKENDS[backend]):
+            receipt["status"] = "backend_scope_unverified"
+            return receipt
+        receipt["status"] = "exact_device_unverified"
+        args = {"device_id": device}
+        compat = link.decode_tool(link.remote_tool("get_device_compatibility", args))
+        target = compat.get("device", {})
+        keys = ("id", "kind", "backend", "name", "room")
+        if (target.get("id") != device or target.get("backend") != backend
+                or not isinstance(target.get("name"), str) or not isinstance(target.get("room"), str)
+                or target.get("allowed_ops") != [] or compat.get("write_access") is not False
+                or compat.get("currently_verified_operations") != {}
+                or compat.get("physical_verification") is not False):
+            return receipt
+        if target.get("kind") not in KINDS:
+            receipt["status"] = "ordinary_light_or_fan_required"
+            return receipt
+        receipt["device_kind"] = target["kind"]
+        if compat.get("read_status") != "reported":
+            receipt["status"] = "device_read_unverified"
+            return receipt
+        observation = link.decode_tool(link.remote_tool("get_device_state", args))
+        observed = observation.get("device", {})
+        if (tuple(target.get(k) for k in keys) != tuple(observed.get(k) for k in keys)
+                or observation.get("state") not in STATES):
+            receipt["status"] = "device_read_unverified"
+            return receipt
+        receipt["exact_device_state_verified"] = True
+        caps = compat.get("detected_operations", {})
+        power = caps.get("power") if isinstance(caps, dict) else None
+        if not isinstance(power, dict) or power.get("type") != "boolean" or "const" in power:
+            receipt["status"] = "power_capability_unverified"
+            return receipt
+        receipt["power_capability_detected"] = True
+        receipt["status"] = "simulation_readiness_only" if demo else "ready_for_owner_grant_review"
+        return receipt
+    except (LinkError, ValueError, KeyError, TypeError, AttributeError, OSError):
+        return receipt
 
 
 class PilotLink(ManualControlLink):
@@ -484,13 +551,29 @@ def run_pilot(link, device, desired, *, apply=False, ask=input, show=lambda s: p
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--url", default="http://127.0.0.1:9271/mcp")
-    p.add_argument("--control-token-file", type=Path, required=True)
+    credentials = p.add_mutually_exclusive_group(required=True)
+    credentials.add_argument("--control-token-file", type=Path)
+    credentials.add_argument("--read-token-file", type=Path, help="Separate read-only credential for readiness inspection")
+    p.add_argument("--readiness", action="store_true", help="Inspect one device without granting or sending any control")
     p.add_argument("--device", required=True, help="exact enrolled ordinary light/fan ID")
     p.add_argument("--operation", choices=["power", *SETTINGS], default="power")
-    p.add_argument("--target", required=True, help="power: on/off; other operations: integer percent or K")
+    p.add_argument("--target", help="power: on/off; other operations: integer percent or K")
     p.add_argument("--apply", action="store_true", help="One action only with owner terminal confirmation; default preview")
     p.add_argument("--demo", action="store_true", help="Explicitly select a simulation-only gateway (never a real appliance)")
     a = p.parse_args()
+    if a.readiness:
+        if a.read_token_file is None or a.apply or a.target is not None or a.operation != "power":
+            p.error("Readiness requires only --read-token-file and exact device; no target or apply")
+        try:
+            receipt = inspect_readiness(ReadLink(local_endpoint(a.url), a.read_token_file),
+                                        a.device, demo=a.demo)
+        except (LinkError, ValueError, TypeError, AttributeError, OSError):
+            print("Read-only readiness refused; no control sent.", file=sys.stderr)
+            return 2
+        print(json.dumps(receipt, ensure_ascii=False, allow_nan=False, indent=2))
+        return 0 if receipt["status"] in {"ready_for_owner_grant_review", "simulation_readiness_only"} else 1
+    if a.control_token_file is None or a.target is None:
+        p.error("Control preview requires --control-token-file and --target")
     if a.apply and (not sys.stdin.isatty() or not sys.stderr.isatty()):
         print("❌ 仅限现场交互终端确认；不接受管道自动执行。", file=sys.stderr)
         return 2
