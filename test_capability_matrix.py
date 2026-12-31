@@ -75,6 +75,63 @@ class MatrixTests(unittest.TestCase):
         self.assertNotIn("true,false",serialized)
         self.assertEqual(out["provider_coverage"]["selected_home_rows"],3)
 
+    def test_coverage_review_disjoint_accounting_and_partial_scope(self):
+        rows=[record("PRIVATE_ID_1",status="unavailable",values=False),
+              record("PRIVATE_ID_2",status="unknown",values=False),
+              record("PRIVATE_ID_3",status="unknown",values=False),
+              record("PRIVATE_ID_4",status="query_failed",values=False),
+              record("PRIVATE_ID_5",channels={"2:1":True,"3:1":False})]
+        rows[0]["read_reason"]="directory_reported_offline"
+        rows[1]["read_diagnostic_counts"]={"provider_channel_read_error":2}
+        rows[1]["provider_failure_reasons"]={"reported_timeout":2}
+        rows[2]["read_reason"]="no_verified_property"
+        out=c.aggregate([page(rows,total=7)])
+        review=out["coverage_review"]
+        counts=review["prioritized_row_counts"]
+        self.assertEqual(sum(counts.values()),5)
+        for expected in ("check_directory_offline","review_provider_timeout",
+                         "review_public_spec_or_alias","review_gateway_or_provider_connection","reported_without_counted_issue"):
+            self.assertEqual(counts[expected],1)
+        self.assertEqual(review["unobserved_matching_rows"],2)
+        self.assertFalse(review["scope_complete"])
+        self.assertEqual(review["network_calls"],0)
+        self.assertNotIn("PRIVATE_ID",json.dumps(out))
+
+    def test_coverage_review_transaction_vs_unclassified(self):
+        rows=[record("x"+str(i),status="unavailable",values=False) for i in range(4)]
+        for row,failure in zip(rows,("gateway_dependency_incompatible","authorization_unverified","provider_timeout","unclassified")):
+            row.update(read_reason="unavailable_or_query_failed",read_failure_category=failure)
+        out=c.aggregate([page(rows)])
+        counts=out["coverage_review"]["prioritized_row_counts"]
+        for k in ("check_gateway_environment","review_owner_authorization","review_provider_timeout","review_unclassified_or_legacy_evidence"):
+            self.assertEqual(counts[k],1)
+        self.assertEqual(sum(counts.values()),4)
+
+    def test_purifier_typed_receipts_and_old_generic_audit_compatibility(self):
+        row={"id":"purifier","kind":"fan","status":"reported","detected_operations":[],
+             "currently_verified_operations":[],"read_reason":"reported",
+             "read_observation":{"state":"on","attributes":{"filter_life_percent":19,
+                                "purifier_fan_level_code":1,"purifier_mode_code":2,"filter_used_hours":300}},
+             "read_diagnostic_counts":{"valid_property_value":5,"unverified_numeric_metadata":1},
+             "field_diagnostics":{**{k:{"status":"valid_property_value"} for k in (
+                 "power_state","filter_life_percent","purifier_fan_level_code","purifier_mode_code","filter_used_hours")},
+                 "pm25":{"status":"unverified_numeric_metadata"}}}
+        cfg=config("purifier");cfg["devices"][0].update(kind="fan",category="air-purifier",
+            model="zhimi.airpurifier.v6",spec_type="urn:miot-spec-v2:device:air-purifier:0000A007:zhimi-v6:1")
+        out=c.aggregate([page([row])],cfg)
+        props=out["groups"][0]["properties"]
+        self.assertEqual(props["power_state"]["reported_typed_observation"],1)
+        self.assertEqual(props["filter_life_percent"]["reported_typed_observation"],1)
+        self.assertEqual(props["purifier_mode_code"]["reported_typed_observation"],1)
+        self.assertEqual(out["coverage_review"]["prioritized_row_counts"]["review_public_spec_or_alias"],1)
+        self.assertNotIn("PRIVATE_",json.dumps(out))
+        old=dict(row,read_observation={"state":"measurement","attributes":{"humidity":50}},
+                 read_diagnostic_counts={"valid_property_value":1},
+                 field_diagnostics={"property:relative-humidity":{"status":"valid_property_value"}})
+        out=c.aggregate([page([old])],cfg)
+        self.assertEqual(out["groups"][0]["properties"]["humidity"]["reported_typed_observation"],1)
+        self.assertEqual(out["groups"][0]["properties"]["filter_life_percent"]["not_reported_in_sample"],1)
+
     def test_partial_channel_evidence_keeps_overall_unknown(self):
         row=record("a",status="unknown",channels={"2:1":False,"3:1":None})
         out=c.aggregate([page([row])],config("a"))

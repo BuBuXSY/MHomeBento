@@ -1,5 +1,11 @@
 # 📝 Changelog
 
+## 0.13.0
+- Strict community air-purifier read profile based on public MIoT service/tuple and pinned provider alias checks: power distinct from indicator, raw fan-level and mode codes, temperature/humidity, unit-bearing PM2.5, filter life percentage and used hours. Unsupported/malformed/ambiguous fields remain excluded. No new device control or cloud write.
+- Owner-local historical filter-life review includes purifier with exact typed receipt. Read-only dashboard labels for filter and raw mode/level codes.
+- Device-level coverage review in capability matrix provides disjoint prioritized anonymous diagnostic counts, unobserved/filtered rows, and no automatic retry or root-cause claim. Older audit receipts remain readable.
+- Bilingual guides and source package/version updated; real device/App acceptance remains pending.
+
 ## 0.12.1
 - Distinguish exact gateway pre-dispatch cooldown rejection from ambiguous transport or provider receipts. Preserve single-operation confirmation and no automatic retry.
 - Improve owner-local mixed switch/outlet App checklist diagnostics and exact channel evidence. Retain private enrollment binding, explicit unsupported/unobserved evidence and no new control grants.

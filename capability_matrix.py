@@ -11,7 +11,7 @@ import secrets
 from pathlib import Path
 import sys
 
-from community_backend import APPLIANCE_RULES, APPLIANCE_FIELDS, CATEGORIES, ENUM_FIELDS, METRICS, PROPS, HOME
+from community_backend import APPLIANCE_RULES, APPLIANCE_FIELDS, PURIFIER_READ_RULES, CATEGORIES, ENUM_FIELDS, METRICS, PROPS, HOME
 from cloud_bridge import DID
 try:
     from community_backend import PROVIDER_FAILURE_REASONS
@@ -39,7 +39,7 @@ CHANNEL = re.compile(r"[1-9][0-9]{0,4}:[1-9][0-9]{0,4}")
 PUBLIC_MODEL = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}(?:\.[A-Za-z0-9_-]{1,32}){2,4}")
 PUBLIC_SPEC = re.compile(r"urn:miot-spec-v2:device:([a-z0-9-]+):[A-Fa-f0-9]{8}:([a-z0-9_-]{1,67}):([0-9]{1,5})(?::[A-Fa-f0-9]{8})?")
 APPLIANCE_BOOLEAN_FIELDS = frozenset(rule[2] for rules in APPLIANCE_RULES.values() for rule in rules.values() if rule[1] in {"bool", "boolean"})
-APPLIANCE_ENUM_FIELDS = frozenset(rule[2] for rules in APPLIANCE_RULES.values() for rule in rules.values() if rule[1] == "enum")
+APPLIANCE_ENUM_FIELDS = frozenset(rule[2] for rules in (*APPLIANCE_RULES.values(), PURIFIER_READ_RULES) for rule in rules.values() if rule[1] == "enum")
 VERSION_LABEL = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}")
 
 class MatrixError(ValueError):
@@ -155,6 +155,7 @@ def observations(record):
 
 def candidate_names(kind, category):
     """Static gateway candidates, not proof that a model declares a property."""
+    if category=="air-purifier":return {rule[2] for rule in PURIFIER_READ_RULES.values()}
     if category in APPLIANCE_RULES:
         return {rule[2] for rule in APPLIANCE_RULES[category].values()}
     if category == "night-light":
@@ -240,6 +241,56 @@ def basis_coverage(diagnostics,bases):
     require(classified<=errors)
     return {"counted_provider_errors":errors,"classified_basis_receipts":classified,
             "without_basis":errors-classified}
+
+# One prioritized next check per audited row, not a root-cause claim. Counts
+# at device scope are disjoint; provider reason/field counts remain separate.
+COVERAGE_ACTIONS = (
+    "check_gateway_environment", "review_owner_authorization",
+    "review_gateway_or_provider_connection", "check_directory_offline",
+    "review_provider_timeout", "review_provider_error",
+    "review_public_spec_or_alias", "review_missing_or_invalid_receipt",
+    "review_unclassified_or_legacy_evidence", "collect_typed_sample_when_authorized",
+    "reported_without_counted_issue",
+)
+def coverage_action(member):
+    status,_,_,obs,diag,reasons,fields,read_reason,failure=member
+    if failure in {"gateway_dependency_missing","gateway_dependency_incompatible"}:
+        return "check_gateway_environment"
+    if failure=="authorization_unverified" or any(reasons.get(k) for k in (
+        "reported_authorization_error","reported_permission_denied")):
+        return "review_owner_authorization"
+    if read_reason=="directory_reported_offline":
+        return "check_directory_offline"
+    if failure=="unclassified":
+        return "review_unclassified_or_legacy_evidence"
+    if failure=="provider_timeout" or reasons.get("reported_timeout"):
+        return "review_provider_timeout"
+    if failure is not None or status=="query_failed":
+        return "review_gateway_or_provider_connection"
+    if reasons or diag.get("provider_property_read_error") or diag.get("provider_channel_read_error"):
+        return "review_provider_error"
+    if read_reason=="no_verified_property" or any(diag.get(k) for k in (
+        "missing_or_ambiguous_property","unverified_appliance_metadata",
+        "unverified_numeric_metadata","unverified_enum_metadata")):
+        return "review_public_spec_or_alias"
+    if any(diag.get(k+"_"+kind+"_value") for k in ("missing","null","invalid") for kind in ("property","channel")):
+        return "review_missing_or_invalid_receipt"
+    if status!="reported":
+        return "review_unclassified_or_legacy_evidence"
+    if obs is None or not (obs[0] or obs[2]):
+        return "collect_typed_sample_when_authorized"
+    return "reported_without_counted_issue"
+
+def coverage_review(counts,complete,matching_total,enrolled_total,audited):
+    return {"scope_complete":complete and matching_total==enrolled_total,
+            "audited_rows":audited,"unobserved_matching_rows":matching_total-audited,
+            "outside_matching_scope_rows":enrolled_total-matching_total,
+            "prioritized_row_counts":{k:counts.get(k,0) for k in COVERAGE_ACTIONS},
+            "counts_are_disjoint":True,"action_is_advisory":True,
+            "network_calls":0,"control_commands_sent":0,
+            "physical_verification":False,
+            "note":"One suggested next check per audited row; not proof of cause, health, authorization or unsupported hardware. No automatic retry, modification or device access."}
+
 
 def aggregate(pages, config=None, coverage=None):
     require(isinstance(pages, list) and 1 <= len(pages) <= MAX_PAGES)
@@ -374,11 +425,13 @@ def aggregate(pages, config=None, coverage=None):
     all_counts = Counter()
     all_reasons = Counter();all_diagnostics=Counter();all_read_reasons=Counter();all_read_failures=Counter()
     all_field_reasons=defaultdict(Counter)
-    all_bases=Counter()
+    all_bases=Counter();all_actions=Counter()
     for (kind,category,model,spec_version), members in sorted(rows_by_group.items(),key=lambda x: tuple(str(k) if k is not None else "" for k in x[0])):
         count = len(members)
         statuses = Counter(r[0] for r in members)
         all_counts.update(statuses)
+        actions=Counter(coverage_action(r) for r in members) if backend=="community_cloud" else Counter()
+        all_actions.update(actions)
         diagnosed = Counter()
         diagnosed_reasons = Counter()
         candidate_fields = candidate_names(kind,category) if backend == "community_cloud" else set()
@@ -440,6 +493,7 @@ def aggregate(pages, config=None, coverage=None):
         groups.append({"kind":kind,"category":category,"model":model,"spec_version":spec_version,
                        "model_source":"owner_selected_configuration_unverified_binding" if model else "not_available",
                        "audited_devices":count,"status_counts":{k:statuses[k] for k in STATUS},
+                       **({"coverage_action_counts":dict(sorted(actions.items()))} if backend=="community_cloud" else {}),
                        "properties":props,"operations":ops,
                        "diagnostic_counts":dict(sorted(diagnosed.items())),
                        "provider_failure_reason_totals":dict(sorted(diagnosed_reasons.items())),
@@ -463,7 +517,8 @@ def aggregate(pages, config=None, coverage=None):
             "status_counts":{k:all_counts[k] for k in STATUS},
             "provider_failure_reason_totals":dict(sorted(all_reasons.items())),
             **({"provider_failure_reason_basis_counts":dict(sorted(all_bases.items())),
-                "provider_failure_reason_basis_coverage":basis_coverage(all_diagnostics,all_bases)} if backend=="community_cloud" else {}),
+                "provider_failure_reason_basis_coverage":basis_coverage(all_diagnostics,all_bases),
+                "coverage_review":coverage_review(all_actions,complete,total,enrolled,audited)} if backend=="community_cloud" else {}),
             "diagnostic_counts":dict(sorted(all_diagnostics.items())),
             "channel_receipt_counts":receipt_counts(all_diagnostics,"channel"),
             "property_receipt_counts":receipt_counts(all_diagnostics,"property"),
@@ -729,7 +784,7 @@ APP_PROFILES={
     "fan":{"power_read":reading("power_state"),"fan_speed_read":reading(),"power_control":controlling("power"),
            "fan_speed_percentage_control":controlling("percentage"),"oscillation_control":controlling(),"mode_control":controlling()},
     "air-purifier":{"power_read":reading("power_state"),"pm25_read":reading("pm25"),"pm10_read":reading(),
-                    "humidity_read":reading("humidity"),"filter_life_read":reading(),"fan_speed_read":reading(),
+                    "humidity_read":reading("humidity"),"filter_life_read":reading("filter_life_percent"),"fan_speed_read":reading(),
                     "power_control":controlling("power"),"fan_speed_percentage_control":controlling("percentage"),
                     "purifier_mode_control":controlling(),"filter_reset_control":controlling()},
     "climate":{"power_read":reading("power_state"),"room_temperature_read":reading("temperature"),

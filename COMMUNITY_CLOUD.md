@@ -461,3 +461,23 @@ the diagnostic or claim restoration without a new valid receipt.
 证据不能回填。证书/授权、参数/ID/格式、资源不足等明确拒绝会停止人工对照，
 不尝试绕过或重试。上游 5.0.0 的属性列表读取本身逐个调用单属性接口，因此成组和
 逐通道均超时不能直接证明网关或设备故障，也不能宣称已修复。
+
+## 🌬️ 空气净化器只读规格覆盖 / Air purifier read profile
+
+以 2026-12-31 核对的 [公开型号注册表](https://miot-spec.org/miot-spec-v2/instances?status=all) 及 [zhimi-v6:1 原始公开规格](https://miot-spec.org/miot-spec-v2/instance?type=urn%3Amiot-spec-v2%3Adevice%3Aair-purifier%3A0000A007%3Azhimi-v6%3A1) 为例：
+
+| 公开服务/属性 | v6:1 tuple | 类型 / 单位 | MHomeBento 读字段 |
+|---|---|---|---|
+| air-purifier/on | 2:1 | bool | state on/off |
+| air-purifier/fan-level | 2:2 | uint8 enum {0,1,2} | purifier_fan_level_code |
+| air-purifier/mode | 2:3 | uint8 enum {0,1,2} | purifier_mode_code |
+| environment/relative-humidity | 3:1 | uint8 / percentage | humidity |
+| environment/temperature | 3:3 | float / celsius | temperature |
+| environment/pm2.5-density | 3:2 | float / **unit not declared** | excluded for this spec |
+| filter/filter-life-level | 4:1 | uint8 / percentage | filter_life_percent |
+| filter/filter-used-time | 4:2 | uint16 / hours | filter_used_hours |
+| indicator-light/on | 5:1 | bool | deliberately not requested |
+
+已核对公开规格及固定 mijiaAPI 5.0.0 的扁平属性名映射规则（重复名称带 SIID，必要时再带 PIID）。仅当公开可读属性唯一、别名和具体元组均唯一匹配、格式/枚举/单位/范围通过时，在原本一次属性读取中加入这些有限字段；指示灯 `on-5` 不被当作净化器电源。风档和模式码原样保留，不转换为百分比或执行动作。PM2.5 属性缺少明确单位仍拒绝（若其他精确型号明确声明 ug/m3 且匹配范围才读）。无法取得公开规格不发属性请求。未增加任意属性查询、云写、滤芯复位、UV、离子、网络或账号接口。其他型号仍逐字段严格验证，不保证设备实际在线或 App 全部功能。旧通用审计仍可离线使用。
+
+Public schema inspection and synthetic pinned-provider-shaped tests establish only candidate compatibility, not actual device readback. No real household was queried. The read-only mapping does not enable controls, mode changes, filter reset, arbitrary services, or inferred fan percentages. Validate model-specific real observations only with the owner's existing authorization and bounded read-only acceptance.

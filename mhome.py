@@ -126,7 +126,7 @@ def checked_field_diagnostics(raw,counts,reasons,kind):
     must reconcile. None denotes invalid or unrecognized payload, not success."""
     from collections import Counter
     try:
-        from community_backend import (APPLIANCE_FIELDS,PROVIDER_FAILURE_REASONS,
+        from community_backend import (SENSOR_APPLIANCE_FIELDS,PURIFIER_FIELDS,PROVIDER_FAILURE_REASONS,
                                        PROVIDER_REASON_MAPPED_BASES,PROVIDER_REASON_UNCLASSIFIED_BASES)
     except ImportError:
         return None
@@ -140,7 +140,7 @@ def checked_field_diagnostics(raw,counts,reasons,kind):
     for field,entry in raw.items():
         if not isinstance(field,str) or not isinstance(entry,dict):return None
         channel=re.fullmatch(r"switch_channel:[1-9][0-9]{0,4}:[1-9][0-9]{0,4}",field)
-        if not (channel and kind=="switch" or field in APPLIANCE_FIELDS and kind=="sensor" or field in receipt_fields):return None
+        if not (channel and kind=="switch" or field in SENSOR_APPLIANCE_FIELDS and kind=="sensor" or field in PURIFIER_FIELDS and kind=="fan" or field in receipt_fields):return None
         if channel and any(int(v)>65535 for v in field.split(":")[1:]):return None
         status=entry.get("status")
         statuses=CHANNEL_DIAGNOSTICS if channel else GENERIC_PROPERTY_DIAGNOSTICS if field in receipt_fields else PROPERTY_DIAGNOSTICS

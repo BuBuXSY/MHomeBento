@@ -116,9 +116,10 @@ provider errors; room numbers are **report-local**, not durable identifiers.
 | Exact category and typed report field | Review threshold (inclusive) |
 |---|---|
 | Community sensor `water-dispenser`, `filter_life_percent` | ≤20% |
+| Community fan `air-purifier`, exact `filter_life_percent` | ≤20% |
 | Community sensor `pet-drinking-fountain`, `filter_remaining_days` | ≤7 days |
 
-Only an existing `reported` measurement with the exact unit-bearing field and a
+Only an existing `reported` measurement (or purifier on/off report) with the exact unit-bearing field and a
 `valid_property_value` receipt can trigger a historical review flag. Validate
 the finite numeric range (percentage 0–100, days 0–36500), keep flags and
 counts only, and never display the actual value or infer capacity, date of
