@@ -9,7 +9,7 @@
 Your home · Your terminal · Your permissions
 
 [![CI](https://github.com/BuBuXSY/MHomeBento/actions/workflows/ci.yml/badge.svg)](https://github.com/BuBuXSY/MHomeBento/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.12.0-8b9dff?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.12.1-8b9dff?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-95f2cf?style=flat-square)
 
@@ -88,6 +88,16 @@ python3 startup.py verify --config ./config/config.json --port 9271
 
 An old-port allowlist fails with `loopback_host_port_mismatch` before credential loading or upstream access, not Xiaomi authorization expiry. The boundary verifier requires 401 for the exact Host without a token, and 403 for unapproved Host and Origin. It does not operate appliances or prove service identity; verify the matching household's read token, version and MCP tool list separately. All three startup commands return 78 for a binding mismatch; correctly bound POSIX root plan/run still refuses with exit 2. 🧪 Disposable demo devices remain off with retained brightness 40% and fan speed 25%, enabling numeric acceptance after confirmed simulated power-on; real appliances are unaffected. See [native startup and recovery](STARTUP.md).
 
+## 🛠️ v0.12.1 · Field acceptance follow-up
+
+| 🔧 Improvement | ✅ Behavior and boundaries |
+|:--|:--|
+| 🕒 [Cooldown receipts](CONTROL_ACCEPTANCE.md) | Distinguish a proven rejection from a possibly attempted operation; retain cooldown, one owner confirmation, and no automatic retry |
+| 🔍 [Switch reconciliation](CAPABILITY_MATRIX.md) | Check mixed enrollment scope, exact channel evidence, and owner-entered app observations; do not claim actual app reconciliation |
+| 🧪 [Test environment](STARTUP.md) | Use repository-only `python3 run_tests.py` for a comparable environment and skip summary without weakening production root refusal |
+
+These improvements follow independent simulated acceptance. They do not grant new physical-device control, replace hands-on app review, or certify real appliance compatibility.
+
 ## ✨ v0.12.0 · A more dependable everyday home terminal
 
 | Track | What is new |
@@ -117,7 +127,7 @@ Offline matrix, scene-edit preview and history tools add no MCP calls. The contr
 
 ## 🎯 Road to 1.0
 
-Version **0.12.0** remains an enhanced pilot. Focus on exact model diagnostics for unknown/unavailable devices, app-state parity, measured latency, recovery, low-risk control acceptance and real cross-platform deployments. CI and simulated MCP tests do not establish physical appliance compatibility.
+Version **0.12.1** remains an enhanced pilot. Focus on exact model diagnostics for unknown/unavailable devices, app-state parity, measured latency, recovery, low-risk control acceptance and real cross-platform deployments. CI and simulated MCP tests do not establish physical appliance compatibility.
 
 ---
 
@@ -159,7 +169,7 @@ Once the owner signs in using the separate community provider's own QR flow, run
 
 See [community account provider](COMMUNITY_CLOUD.md): an owner signs in using the independently installed mijiaAPI 5.0.0 QR flow, selects an exact home ID and reviews an enrolled read-only catalog. The upstream does not prove an unambiguous writable service or ownership, so cloud writes remain disabled. The [native LAN route](MIOT_NATIVE.md) supports exact owner-authorized IP/model/token and explicit control grants for ordinary supported lights/fans; extended sensor/purifier/humidifier mappings remain read-only. Each real household and physical operation needs separate owner-side acceptance. Terminal now has paged whole-home overview, optional foreground owner-confirmed controls and per-device capabilities.
 
-## ✅ Road to 1.0.0: release acceptance (current version is 0.12.0)
+## ✅ Road to 1.0.0: release acceptance (current version is 0.12.1)
 
 Compare the owner's Mi Home app inventory with the selected-home provider coverage report, including unsupported and unmatched rows. Run `python3 mhome.py --token-file /private/read.token --json audit --limit 5` and follow `next_offset`. Each page is read-only and contains no raw account IDs, device IDs from Xiaomi, IPs, tokens, device names or state values. A nonzero exit means not all rows in the page reported; a successful page does not verify physical control. See [community coverage and release gate](COMMUNITY_CLOUD.md).
 
@@ -317,7 +327,7 @@ The second command explicitly checks a control credential, advertised write tool
 ## Testing
 ```sh
 python3 -m pip install -r requirements-test.txt -r requirements-miot.txt
-python3 -m unittest -v
+python3 run_tests.py
 ```
 MCP SDK handshake, mocked HA and MIoT transports, mocked cloud upstream, authentication and dashboard routes are tested. Public MIoT specification retrieval and the actual community server's tool discovery were verified without private credentials. Actual OpenWrt architecture, Muse, and real homes still require owner-authorized acceptance testing. Not a full replacement for the Mi Home app.
 

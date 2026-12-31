@@ -24,6 +24,10 @@ import startup as s
 
 ENTRY = str(Path(s.__file__).resolve())
 FIXTURE_SID = "S-1-5-21-123456789-123456789-123456789-1001"
+POSIX_ROOT = os.name == "posix" and os.getuid() == 0
+ordinary_owner_only = unittest.skipIf(
+    POSIX_ROOT, "Native startup plan/run requires an ordinary POSIX owner; root guard not bypassed"
+)
 
 class StartupTests(unittest.TestCase):
     def setUp(self):
@@ -47,6 +51,7 @@ class StartupTests(unittest.TestCase):
         c.update(values)
         self.config.write_text(json.dumps(c,ensure_ascii=False),encoding="utf-8")
 
+    @ordinary_owner_only
     def test_private_preview_and_exclusive_output(self):
         # Generation must not construct a Gateway or run any service supervisor.
         # Windows SID and ACL metadata checks are native and are not service calls.
@@ -76,6 +81,7 @@ class StartupTests(unittest.TestCase):
             self.assertEqual(destination.read_bytes(),before)
         self.assertEqual(self.config.read_bytes(),old)
 
+    @ordinary_owner_only
     def test_two_instance_templates_keep_ports_configs_separate(self):
         other=self.root.parent/"other household"
         h.init(other)
@@ -99,15 +105,21 @@ class StartupTests(unittest.TestCase):
         with self.assertRaises(s.StartupError):
             s.plan(cfg,9271,instance="home-a")
 
-    def test_cli_plan_review_and_invalid(self):
+    @ordinary_owner_only
+    def test_cli_valid_plan_preview(self):
         result=self.call("plan","--config",self.config,"--port","9271")
         self.assertEqual(result.returncode,0,result.stderr)
         plan=json.loads(result.stdout)
         self.assertFalse(plan["template_written"])
         self.assertFalse((self.root/plan["filename"]).exists())
+
+    def test_cli_invalid_binding(self):
+        existing=set(p.name for p in self.root.iterdir())
         result=self.call("plan","--config",self.config,"--port","9272")
-        self.assertNotEqual(result.returncode,0)
-        self.assertFalse((self.root/plan["filename"]).exists())
+        self.assertEqual(result.returncode,78,result.stderr)
+        self.assertIn("loopback_host_port_mismatch",result.stderr)
+        self.assertFalse(result.stdout)
+        self.assertEqual(set(p.name for p in self.root.iterdir()),existing)
         # A foreign Host or a remote Origin cannot be installed silently.
         for hosts,origins in (
             (["127.0.0.1:9271","*"],[]),
@@ -116,7 +128,7 @@ class StartupTests(unittest.TestCase):
             (["localhost:9271"],[]),
         ):
             self.edit(allowed_hosts=hosts,allowed_origins=origins)
-            with self.assertRaises(s.StartupError):
+            with self.assertRaises(s.StartupBindingError):
                 self.preview()
 
     def test_wrong_port_cli_refuses_plan_run_and_verify_without_change(self):
@@ -145,9 +157,28 @@ class StartupTests(unittest.TestCase):
                 self.assertFalse(result.stdout)
         self.assertEqual(raw,self.config.read_bytes())
         self.assertEqual(token,(self.root/"read.token").read_bytes())
+        # Use the actual CLI/process identity: the valid binding is a preview
+        # for an ordinary owner, but must still refuse plan/run under root.
         result=self.call("plan","--config",self.config,"--port","19284")
-        self.assertEqual(result.returncode,0,result.stderr)
-        self.assertEqual(json.loads(result.stdout)["loopback"],"127.0.0.1:19284")
+        if POSIX_ROOT:
+            self.assertEqual(result.returncode,2,result.stderr)
+            self.assertIn("native_startup_requires_ordinary_owner",result.stderr)
+            self.assertFalse(result.stdout)
+            # Reserve an unrelated ephemeral port even in a regression where
+            # the root guard might fail; do not try to bind a household port.
+            with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as reserved:
+                reserved.bind(("127.0.0.1",0))
+                port=reserved.getsockname()[1]
+                self.edit(allowed_hosts=[f"127.0.0.1:{port}"],allowed_origins=[])
+                digest=hashlib.sha256(self.config.read_bytes()).hexdigest()
+                result=self.call("run","--config",self.config,"--port",str(port),
+                                 "--config-sha256",digest)
+                self.assertEqual(result.returncode,2,result.stderr)
+                self.assertIn("native_startup_requires_ordinary_owner",result.stderr)
+                self.assertFalse(result.stdout)
+        else:
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertEqual(json.loads(result.stdout)["loopback"],"127.0.0.1:19284")
 
     @unittest.skipIf(os.name == "nt", "POSIX privileged-account refusal")
     def test_root_cli_prioritizes_binding_then_refuses_valid_owner_config(self):
@@ -220,15 +251,19 @@ class StartupTests(unittest.TestCase):
                 fake.shutdown()
                 worker.join(timeout=2)
 
-    def test_write_grants_and_port_refused(self):
+    def test_write_mode_and_invalid_port_refused(self):
         self.edit(allow_writes=True)
-        with self.assertRaises(s.StartupError):self.preview()
-        self.edit(allow_writes=False,clients=[{"devices":{"living_room_light":["power"]},"token_file":"noop"}])
-        with self.assertRaises(s.StartupError):self.preview()
-        self.edit(clients=[])
+        with self.assertRaisesRegex(s.StartupError,"explicitly read-only"):self.preview()
+        self.edit(allow_writes=False)
         for port in (0, 22, 65536):
-            with self.assertRaises(s.StartupError):s.plan(self.config,port)
+            with self.assertRaisesRegex(s.StartupError,"unprivileged TCP port"):s.plan(self.config,port)
 
+    @ordinary_owner_only
+    def test_client_write_grants_refused(self):
+        self.edit(allow_writes=False,clients=[{"devices":{"living_room_light":["power"]},"token_file":"noop"}])
+        with self.assertRaisesRegex(s.StartupError,"refuses client write grants"):self.preview()
+
+    @ordinary_owner_only
     def test_refuses_output_outside_private_directory_and_unsafe_name(self):
         with self.assertRaises(s.StartupError):
             self.preview(output=self.root.parent/"local.mhomebento.home-9271.plist")
@@ -246,6 +281,7 @@ class StartupTests(unittest.TestCase):
         hard=self.root/"hard.json";os.link(self.config,hard)
         with self.assertRaises(s.MaintenanceError):self.preview()
 
+    @ordinary_owner_only
     def test_hash_change_refused_before_gateway_construction(self):
         digest=hashlib.sha256(self.config.read_bytes()).hexdigest()
         self.edit(dashboard_enabled=False)
@@ -275,11 +311,19 @@ class StartupTests(unittest.TestCase):
             (state/"auth.json").write_text("refreshed (synthetic)",encoding="utf-8")
             _,_,second=s.check_config(self.config,9271)
             self.assertEqual(first,second)
+            check.assert_not_called()
+
+    @ordinary_owner_only
+    def test_community_owner_preview_checks_runtime_without_invoking_provider(self):
+        self.community_fixture()
+        with patch.object(h,"Gateway",side_effect=AssertionError("no provider calls")), \
+             patch("community_backend.check_community_mcp_runtime",create=True) as check:
             report=self.preview()
             self.assertTrue(report["read_only"])
             self.assertEqual(report["runtime_preflight"],"community_mcp_compatible")
             check.assert_called_once_with()
 
+    @ordinary_owner_only
     def test_community_runtime_failure_refuses_plan_and_run(self):
         from cloud_bridge import BridgeError
         state=self.community_fixture()
@@ -304,6 +348,7 @@ class StartupTests(unittest.TestCase):
                 self.assertEqual(check.call_count,2)
                 self.assertEqual((state/"auth.json").read_text(),"not real credentials\n")
 
+    @ordinary_owner_only
     def test_missing_sdk_cli_reports_fixed_category_before_bind(self):
         self.community_fixture()
         # -S excludes normal site-packages even when the test runner has MCP.
@@ -365,7 +410,10 @@ class StartupTests(unittest.TestCase):
         with patch.object(s,"host_platform",return_value="openwrt"):
             with self.assertRaisesRegex(s.StartupError,"foreground"):
                 s.choose_platform("auto")
-            with self.assertRaises(s.StartupError):
+            # Root stops before platform generation; an ordinary owner must
+            # instead get the same platform-specific foreground error.
+            reason="native_startup_requires_ordinary_owner" if POSIX_ROOT else "foreground"
+            with self.assertRaisesRegex(s.StartupError,reason):
                 self.preview()
 
     def test_numeric_loopback_bind_never_resolves_hostname(self):
@@ -390,6 +438,7 @@ class StartupTests(unittest.TestCase):
         with self.assertRaises(h.Rejected):
             h.LoopbackHTTPServer(("0.0.0.0",0),h.Handler)
 
+    @ordinary_owner_only
     def test_guarded_runtime_actual_readonly_mcp(self):
         # Start only a disposable loopback demo test child, not an OS service.
         listener=socket.socket(socket.AF_INET,socket.SOCK_STREAM)

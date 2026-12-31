@@ -488,6 +488,139 @@ class ComparisonTests(unittest.TestCase):
 
 
 class AppParityTests(unittest.TestCase):
+    def switch_fixture(self):
+        cfg={"backend":"community_cloud","allow_writes":False,"community_home_id":"PRIVATE_SWITCH_HOME",
+             "devices":[]}
+        for ident,kind,category,model,slug in (
+            ("switch_single","switch","switch","test.switch.single","test-single"),
+            ("switch_multi","switch","switch","test.switch.multi","test-multi"),
+            ("switch_partial","switch","switch","test.switch.multi","test-multi"),
+            ("switch_outlet","switch","outlet","test.outlet.plug","test-plug"),
+            ("switch_light","light","light","test.light.a","test-a"),
+        ):
+            cfg["devices"].append({"id":ident,"kind":kind,"category":category,"model":model,
+                "spec_type":f"urn:miot-spec-v2:device:{category}:0000A001:{slug}:1",
+                "community_did":"PRIVATE_DID_"+ident,"allowed_ops":[],"name":"PRIVATE_NAME"})
+        def power(ident,kind):
+            return {"id":ident,"kind":kind,"status":"reported","read_reason":"reported",
+                    "read_observation":{"state":"on","attributes":{}},
+                    "read_diagnostic_counts":{"valid_property_value":1},
+                    "field_diagnostics":{"property:on":{"status":"valid_property_value"}},
+                    "detected_operations":[],"currently_verified_operations":[]}
+        comparator=ComparisonTests()
+        rows=[power("switch_single","switch"),comparator.channel_row("switch_multi","valid"),
+              comparator.channel_row("switch_partial","timeout"),power("switch_outlet","switch"),
+              power("switch_light","light")]
+        return cfg,page(rows)
+
+    def test_mixed_switch_checklist_and_exact_receipt_evidence(self):
+        cfg,p=self.switch_fixture()
+        matrix,roster,_=c.app_owner_context([p],cfg)
+        blank=c.app_worksheet(matrix,roster)
+        self.assertEqual(blank["schema_version"],1)
+        self.assertEqual(len(blank["devices"]),5)
+        self.assertTrue(all(x["app_device_status"]=="unreviewed" and
+                        all(v=="unreviewed" for v in x["features"].values()) for x in blank["devices"]))
+        sw=next(x for x in blank["devices"] if x["id"]=="switch_multi")
+        # Existing v1 worksheet prompts and binding shape remain compatible.
+        self.assertEqual(set(sw["features"]),{"power_read","multiple_channel_states_read",
+                                               "power_control","multiple_channel_controls"})
+        self.assertEqual(set(sw),{"id",*c.APP_GROUP_KEYS,"local_binding_receipt","app_device_status","features"})
+        sheet=self.owner_sheet(p,cfg)
+        sheet["app_inventory_review_complete"]=True
+        with patch("community_backend.MijiaProvider",side_effect=AssertionError("provider")), \
+             patch("community_backend.public_spec_metadata",side_effect=AssertionError("network")), \
+             patch("mhomebento.Gateway",side_effect=AssertionError("gateway")):
+            report=c.app_parity([p],cfg,sheet)
+        self.assertEqual(report["app_feature_profile_counts"],{"light":1,"switch":4})
+        self.assertTrue(report["app_inventory_review_complete"])
+        self.assertTrue(report["audit_complete_for_enrolled_scope"])
+        self.assertTrue(report["owner_app_all_confirmed_features_reviewed"])
+        groups={g["model"]:g["features"] for g in report["groups"]}
+        single=groups["test.switch.single"]
+        multi=groups["test.switch.multi"]
+        outlet=groups["test.outlet.plug"]
+        self.assertEqual(single["power_read"]["gateway_evidence_counts"],{"typed_observation_reported":1})
+        self.assertEqual(single["multiple_channel_states_read"]["gateway_evidence_counts"],
+                         {"multiple_channel_mapping_not_established":1})
+        self.assertEqual(multi["multiple_channel_states_read"]["gateway_evidence_counts"],
+                         {"typed_observation_reported":1,"partial_typed_observation":1})
+        self.assertEqual(multi["power_read"]["gateway_evidence_counts"],
+                         {"device_wide_power_not_established_by_channel_receipts":2})
+        self.assertEqual(outlet["multiple_channel_states_read"]["gateway_evidence_counts"],
+                         {"read_not_implemented_in_current_community_gateway":1})
+        for feature in ("power_control","multiple_channel_controls"):
+            self.assertEqual(multi[feature]["gateway_evidence_counts"],{"control_not_implemented":2})
+            self.assertEqual(multi[feature]["current_read_token_verified_control_rows"],0)
+        encoded=json.dumps(report)
+        for text in ("switch_single","switch_multi","switch_partial","switch_outlet","PRIVATE_SWITCH_HOME",
+                     "PRIVATE_DID","PRIVATE_NAME","switch_channel:2:1","switch_channel:3:1","left_switch","right_switch","middle_switch"):
+            self.assertNotIn(text,encoded)
+        self.assertFalse(report["physical_verification"])
+        self.assertEqual(report["control_commands_sent"],0)
+
+    def test_multichannel_requires_multiple_exact_receipts(self):
+        cfg,p=self.switch_fixture()
+        sheet=self.owner_sheet(p,cfg)
+        old=copy.deepcopy(p)
+        row=old["devices"][1]
+        row.pop("field_diagnostics")
+        report=c.app_parity([old],cfg,sheet)
+        f=report["features"]["multiple_channel_states_read"]["gateway_evidence_counts"]
+        self.assertEqual(f["channel_observation_without_complete_receipts"],1)
+        self.assertNotIn("typed_observation_reported",f)
+        single=copy.deepcopy(p)
+        row=single["devices"][1]
+        row["read_observation"]["attributes"]["switch_channel_states"]={"2:1":False}
+        row["field_diagnostics"].pop("switch_channel:3:1")
+        row["read_diagnostic_counts"]={"valid_channel_value":1}
+        report=c.app_parity([single],cfg,sheet)
+        f=report["features"]["multiple_channel_states_read"]["gateway_evidence_counts"]
+        self.assertEqual(f["multiple_channel_mapping_not_established"],2)
+        self.assertNotIn("typed_observation_reported",f)
+        # Exact receipts alone (a --values-less audit) are not typed samples.
+        no_values=copy.deepcopy(p)
+        no_values["devices"][1].pop("read_observation")
+        report=c.app_parity([no_values],cfg,sheet)
+        f=report["features"]["multiple_channel_states_read"]["gateway_evidence_counts"]
+        self.assertEqual(f["valid_receipt_without_typed_observation"],1)
+
+    def test_switch_checklist_rejects_cross_scope_stale_and_tampering(self):
+        cfg,p=self.switch_fixture()
+        sheet=self.owner_sheet(p,cfg)
+        scoped=page(p["devices"][:4])
+        scoped["enrolled_total"]=5
+        with self.assertRaisesRegex(c.AppChecklistError,"app_audit_scope_mismatch"):
+            c.app_parity([scoped],cfg,sheet)
+        for edit in (lambda x:x.update(community_home_id="OTHER_HOME"),
+                     lambda x:x["devices"][1].update(community_did="OTHER_DID"),
+                     lambda x:x["devices"][1].update(spec_type=x["devices"][1]["spec_type"].replace(":1",":2"))):
+            stale=copy.deepcopy(cfg);edit(stale)
+            with self.assertRaisesRegex(c.AppChecklistError,"app_worksheet_stale_or_invalid"):
+                c.app_parity([p],stale,sheet)
+        for edit in (lambda x:x["devices"][0]["features"].update(left_switch_control="visible_in_app"),
+                     lambda x:x["devices"][0].update(app_feature_profile="sensor"),
+                     lambda x:x["devices"][0].update(local_binding_receipt="0"*64)):
+            bad=copy.deepcopy(sheet);edit(bad)
+            with self.assertRaisesRegex(c.AppChecklistError,"app_worksheet_stale_or_invalid"):
+                c.app_parity([p],cfg,bad)
+        duplicate=copy.deepcopy(cfg)
+        duplicate["devices"][1]["community_did"]=duplicate["devices"][0]["community_did"]
+        with self.assertRaisesRegex(c.AppChecklistError,"app_enrollment_binding_invalid"):
+            c.app_owner_context([p],duplicate)
+        bad=copy.deepcopy(cfg)
+        bad["devices"][1]["category"]="PRIVATE_UNSUPPORTED_CATEGORY"
+        with self.assertRaisesRegex(c.AppChecklistError,"app_enrollment_category_kind_mismatch"):
+            c.app_owner_context([p],bad)
+        bad=copy.deepcopy(cfg)
+        bad["devices"][1]["kind"]="PRIVATE_UNSUPPORTED_KIND"
+        with self.assertRaisesRegex(c.AppChecklistError,"app_enrollment_kind_unsupported"):
+            c.app_owner_context([p],bad)
+        broken=copy.deepcopy(p)
+        broken["counts"]["reported"]=99
+        with self.assertRaisesRegex(c.AppChecklistError,"app_audit_or_enrollment_invalid"):
+            c.app_owner_context([broken],cfg)
+
     def community_fixture(self):
         cfg={"backend":"community_cloud","allow_writes":False,"community_home_id":"PRIVATE_HOUSEHOLD",
              "community_state_dir":"/PRIVATE_AUTH_FOLDER","devices":[]}
@@ -732,6 +865,35 @@ class MatrixCLITests(unittest.TestCase):
         if os.name!="nt":
             reviewed.chmod(0o644)
             self.assertEqual(self.run_cli("--audit",audit,"--app-owner-config",conf,"--app-checklist",reviewed).returncode,2)
+        self.gateway.backend.set.assert_not_called()
+
+    def test_app_checklist_cli_mixed_switch_and_safe_scope_errors(self):
+        fixture=AppParityTests()
+        cfg,p=fixture.switch_fixture()
+        conf=self.root/"switch-owner.json";write_private_new(conf,json.dumps(cfg))
+        audit=self.root/"switch-audit.json";write_private_new(audit,json.dumps(p))
+        sheet_path=self.root/"switch-checklist.json"
+        result=self.run_cli("--audit",audit,"--app-owner-config",conf,"--new-app-checklist",sheet_path)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(json.loads(result.stdout)["app_feature_profile_counts"],{"light":1,"switch":4})
+        blank=json.loads(sheet_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(blank["devices"]),5)
+        reviewed=self.root/"switch-reviewed.json"
+        sheet=fixture.owner_sheet(p,cfg);sheet["app_inventory_review_complete"]=True
+        write_private_new(reviewed,json.dumps(sheet))
+        result=self.run_cli("--audit",audit,"--app-owner-config",conf,"--app-checklist",reviewed)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(json.loads(result.stdout)["owner_app_confirmed_rows"],5)
+        # Report is reviewed/coverage complete, not physical or capability parity.
+        self.assertFalse(json.loads(result.stdout)["physical_verification"])
+        scoped=page(p["devices"][:4]);scoped["enrolled_total"]=5
+        bad_audit=self.root/"switch-scoped.json";write_private_new(bad_audit,json.dumps(scoped))
+        refused_path=self.root/"switch-refused.json"
+        result=self.run_cli("--audit",bad_audit,"--app-owner-config",conf,"--new-app-checklist",refused_path)
+        self.assertEqual(result.returncode,2)
+        self.assertIn("app_audit_scope_mismatch",result.stderr)
+        self.assertNotIn("PRIVATE",result.stdout+result.stderr)
+        self.assertFalse(refused_path.exists())
         self.gateway.backend.set.assert_not_called()
 
     def test_cli_private_files_and_rejection_no_raw_error(self):

@@ -292,7 +292,10 @@ This optional offline workflow compares one existing owner-private audit
 sweep and its exact owner-wide enrollment configuration with a manually
 reviewed **feature visibility** checklist. It is useful for identifying
 App features that the current gateway does not map or did not successfully
-observe, particularly for AC units, curtains, air purifiers and vacuums.
+observe, particularly for AC units, curtains, air purifiers, vacuums and
+single-/multi-channel switches and outlets. Switch-kind enrollment already
+uses the fixed `switch` feature profile (including the `outlet` category);
+it is not an unsupported App checklist category.
 Do not sign into an account via this tool, read raw device data from the App,
 press control buttons, or ask an AI to manipulate the device for this exercise.
 The owner manually opens the normal App UI and checks whether the listed
@@ -327,11 +330,27 @@ python3 capability_matrix.py \
 ```
 
 The only stdout result is an aggregate template-created confirmation.
+`app_feature_profile_counts` counts enrolled rows by the fixed prompt
+profile in the template and reconciliation report. The counts include
+switches and outlets even before any owner review and are not evidence of
+hardware support or successful readings. Existing valid version-1 worksheets,
+feature keys and private binding receipts remain unchanged.
 The same config and read-only audit must be selected for the completed review.
 Scoped/mismatched enrollment counts, ambiguous duplicate bindings, and
 unexpected fields are refused. Partial audit pages of the exact owner roster
 remain usable; unsampled devices stay explicitly unsampled. Simulation
 fixtures are labeled simulation, not real household evidence.
+
+若开关混合清单被拒绝，请先核对输入而不是删除开关行。命令仍返回
+退出码 2，并在校验阶段输出固定的脱敏原因类别：
+`app_owner_config_invalid`、`app_enrollment_kind_unsupported`、
+`app_enrollment_category_kind_mismatch`、`app_audit_or_enrollment_invalid`、
+`app_audit_scope_mismatch`、`app_enrollment_binding_invalid`、
+`app_profile_unsupported` 或 `app_worksheet_stale_or_invalid`。
+类别不包含私有 ID、原始设备属性或凭据。不完整的分页与仅筛选某类
+设备的审计不同：前者仍可使用，后者若 `matching_total` 不等于
+`enrolled_total` 则不能作为全屋 App 清单的审计输入。
+文件权限或 JSON 读取失败仍返回通用拒绝提示。
 
 ### 2. 仅人工核对可见功能 / Review visibility, not device values or commands
 
@@ -353,6 +372,13 @@ Edit the worksheet **privately** using the fixed choices:
   discrete levels and numerical controls. In particular cooling temperature
   is not arbitrary HVAC control, and percentage fan-speed is not a mode
   or discrete fan-level mapping.
+- For switches/outlets, the four prompts remain `power_read`,
+  `multiple_channel_states_read`, `power_control` and
+  `multiple_channel_controls`. Review only what is visible in the App.
+  A single-channel switch does not need an affirmative multi-channel review:
+  choose `not_seen_in_app` only after looking, or leave `unreviewed`
+  if uncertain. Never record channel names or infer left/middle/right from
+  SIID/PIID, and never press a switch to complete the review.
 - Optional `app_only_kind_counts` records positive manual counts of App
   entries not enrolled in this gateway, by approved gateway kind (e.g.
   `"vacuum":1` or `"air_purifier":2`; use `"unknown"` when unsure). Do not
@@ -395,6 +421,24 @@ current audit does not capture property values, so it honestly reports
 operation as readback. An unsupported gateway route does not prove an
 unsupported product.
 
+Switch-specific evidence is deliberately stricter than matching an arbitrary
+boolean property. Only the `switch` **category** (not `outlet`) has the
+community backend's exact multi-channel mapping. A recorded multi-channel
+observation must have at least two distinct tuples and matching per-channel
+receipts to count as `typed_observation_reported` (all sampled channels
+valid) or `partial_typed_observation` (incomplete/unknown sample).
+Older value-only samples with no matching field receipts remain
+`channel_observation_without_complete_receipts`; a single tuple or no
+recorded multichannel mapping is `multiple_channel_mapping_not_established`.
+The multi-channel path never establishes whole-device power, even when every
+observed boolean agrees: `power_read` is then
+`device_wide_power_not_established_by_channel_receipts`. A separately
+observed ordinary single-power property may still have its own typed
+evidence. The anonymous App comparison exports neither channel tuples nor
+values and makes no physical/control verification claim. These are
+captured audit classifications, not a new public specification fetch or
+independent proof of the real device's channel map.
+
 Control evidence distinguishes detected, not detected, not sampled, unknown
 or unavailable, unimplemented operation, and strictly read-only backend.
 The separate `owner_config_permission_counts` reflects configured operation
@@ -426,7 +470,9 @@ deduplication, pagination gaps, model mismatch omission, typed states,
 unreported values, failed-link/whole-read category reconciliation, finite
 ordinary property receipt labels, separate reason basis receipt counts,
 private owner App visibility worksheet / offline aggregate CLI, supported
-appliance profiles, stale/ambiguous identity and partial review refusal checks,
+appliance profiles, mixed lights/single and multichannel switches/outlets,
+exact channel receipt evidence and no whole-device power inference,
+stale/ambiguous identity, tampering and cross-scope refusal checks,
 independent sweep/partial coverage comparisons,
 owner-attested exact sampled transitions, unresolved field omissions,
 adversarial identity/scope/reason rejection, and role/physical-verification

@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 from mhome import ManualControlLink, safe
 from mcp_client import LinkError
-from mhomebento import ID_RE
+from mhomebento import ID_RE, COOLDOWN_TEXT, COOLDOWN_META_KEY
 
 KINDS = {"light", "fan"}
 REAL_BACKENDS = {"ha": "xiaomi_home_only", "miot_lan": "experimental_mi_home"}
@@ -122,6 +122,33 @@ class PilotLink(ManualControlLink):
         self.demo = demo
         self.backend = None
         self._pilot_write_phase = "not_started"
+        self._pilot_cooldown_rejected = False
+
+    def send(self, message):
+        obj = super().send(message)
+        params = message.get("params")
+        if (message.get("method") == "tools/call" and isinstance(params, dict)
+                and params.get("name") == "set_device"
+                and self._pilot_write_phase == "rpc_envelope_received"):
+            # Match the exact error-only, correlated gateway receipt, not the
+            # human-readable message, log absence or an unchanged device value.
+            # No other request may populate or erase this one-write evidence.
+            if (isinstance(obj, dict) and set(obj) == {"jsonrpc", "id", "result"}
+                    and type(obj["id"]) is int and type(message.get("id")) is int
+                    and obj["id"] == message["id"]):
+                result = obj["result"]
+                if (isinstance(result, dict) and set(result) == {"isError", "content", "_meta"}
+                        and result["isError"] is True
+                        and result["content"] == [{"type":"text","text":COOLDOWN_TEXT}]
+                        and isinstance(result["_meta"], dict)
+                        and set(result["_meta"]) == {COOLDOWN_META_KEY}):
+                    evidence = result["_meta"][COOLDOWN_META_KEY]
+                    self._pilot_cooldown_rejected = (
+                        isinstance(evidence, dict)
+                        and set(evidence) == {"schema_version", "reason", "before_dispatch"}
+                        and type(evidence["schema_version"]) is int and evidence["schema_version"] == 1
+                        and evidence["reason"] == "device_cooldown" and evidence["before_dispatch"] is True)
+        return obj
 
     def _request_progress(self, message, phase):
         # Only trace the existing one-device tool. Read-only requests (initial
@@ -221,6 +248,7 @@ class DispatchEvidence:
         self.tracked = isinstance(link, PilotLink)
         if self.tracked:
             link._pilot_write_phase = "not_started"
+            link._pilot_cooldown_rejected = False
         receipt.update(owner_confirmation_received=False, final_preflight_passed=False,
                        gateway_fresh_readback_matches=False)
 
@@ -239,9 +267,19 @@ class DispatchEvidence:
                 r["command_dispatch"] = "not_attempted"
                 if status == "dispatch_uncertain":
                     status = "dispatch_not_started"
+            elif (self.tracked and phase == "rpc_envelope_received"
+                    and self.link._pilot_cooldown_rejected
+                    and status == "dispatch_uncertain"
+                    and r["owner_confirmation_received"] and r["final_preflight_passed"]):
+                # The request did reach the gateway, but its exact structured
+                # local cooldown receipt establishes this attempt did not reach
+                # backend dispatch. This is not a local transport non-attempt.
+                r["command_dispatch"] = "rejected_before_dispatch"
+                r["dispatch_stage"] = "gateway_pre_dispatch_cooldown_rejected"
+                status = "gateway_cooldown_refused"
             elif self.tracked:
-                # Once transport invocation started, even no matching server
-                # log or a valid error reply cannot prove non-execution.
+                # Generic errors, missing logs and unchanged state do not
+                # establish non-execution after transport invocation.
                 r["command_dispatch"] = "possibly_attempted"
                 status = "dispatch_uncertain"
         r["status"] = status

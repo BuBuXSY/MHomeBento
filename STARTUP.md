@@ -185,3 +185,26 @@ Cloud test coverage: plist/XML serializations parsed, generated systemd user-uni
 - 仅由所有者择时重启 VM 后，**按平台登录同一用户**，核查两个实例是否自动恢复。如果 Linux 未开启 linger、macOS 无 GUI 登录、Windows 无交互登录，则不能保证无人登录时的自启。这不是需要解除权限限制或开放网络的理由。
 - 再从两个家庭各执行最多一次只读设备探针，例如 `"$GW_PY" mhome.py --url http://127.0.0.1:9271/mcp --token-file "$(dirname "$CFG")/read.token" --json audit --limit 1`（各自替换端口与路径）。只记录匿名成功/失败类别；专用网关启不来先查环境错误；已经启动但读取失败仍须区分 provider、授权、离线；不能仅凭错误申请重新扫码。
 - Restart acceptance is evidence-driven: confirm both ports, authentication, read-only tool list and one bounded read per home after owner login; no write or all-device sweep is required. Linux dependency or connector-port configuration refusal (exit 78) stops service-manager retries; macOS may retry failures with throttle and Windows retries are bounded. Manually stop the affected instance if correcting its dependencies, and start it again only after a preview with the corrected interpreter. Generated templates never enable linger, privileged boot services, unattended logon, or network exposure. VM boot recovery is not claimed without a real owner-operated reboot check.
+
+## 4. Reproducible offline test acceptance / 可复核的离线测试
+
+在新源码 checkout 内、使用独立测试 Python 环境和普通 POSIX 用户（不是 root），运行以下命令。安装依赖请选择新测试 venv，不替换生产网关或 provider venv，不使用真实家庭数据。Windows 使用当前普通登录账户及对应 Python。测试工具只在源码仓库使用，不属于发布包或生产安装。
+
+```bash
+python -m pip install -r requirements-test.txt
+python run_tests.py test_startup
+python run_tests.py
+```
+
+Linux CI 全量任务还安装 `requirements-miot.txt` 以覆盖可选的 python-miio 适配器 mock 测试。独立 provider 握手是另外一个可选测试：如已安装固定版本 `mijiaAPI[mcp]==5.0.0` 的独立 provider，可由测试者选择其本地入口，在正确网关测试 Python 下运行下述单项。该测试只启动临时无凭据 provider、列出工具定义，不调用工具、不扫码，不读取或发送真实凭据。没有该入口时记录跳过原因，不需为了减少 skip 数申请米家授权。
+
+```bash
+MHOME_SMOKE_PROVIDER=/absolute/path/to/separate/test-venv/bin/mijiaAPI \
+  python run_tests.py test_community_backend.IndependentProviderSmoke.test_uncredentialed_tool_contract
+```
+
+普通 POSIX 用户应通过全部适用于其平台和已安装依赖的 startup 用例；root 不用伪装成普通用户，实际 `plan/run` 拒绝、错误端口优先级、独占 loopback、渲染和无令牌边界用例仍有独立验证。仅在必须通过普通 owner 门禁才能执行的完整流程中报告明确 skip。不要使用 sudo 或改变生产 UID、权限、代码门禁来追求零 skip。真实 Linux/macOS/Windows 自动启动与 reboot 恢复仍需上一节的所有者验收。
+
+测试输出保留逐项 `unittest -v` 风格日志，并追加单行 `MHOME_TEST_SUMMARY` JSON：Python 版本、平台、POSIX owner 类别、MCP/httpx/python-miio 安装版本或 null、是否配置独立 provider smoke（仅布尔值）、运行/通过/失败/错误/skip 计数及每项精确测试名和跳过原因。不报告用户名、路径或 provider 环境变量值。复核时请保存该摘要行及实际退出码，先逐项核对 skip，而不是只比较测试数。旧 PR23 的 Dot Linux 411 项中已知 3 个 skip：Win32 HANDLE、Windows DACL 和未安装可选 python-miio；Muse Linux 普通用户报告 4 个 skip，但缺少第四个具体测试名/原因，不能断言原因。未设置独立 provider smoke 入口会多跳过一项，是可核查的可能性之一，**不代表已确认 Muse 环境**。
+
+Run the source-only harness from an independent checkout, in a separate test venv under an ordinary account. It executes the same unittest discovery or explicit selectors used by CI, preserves nonzero failure exit codes, and emits a bounded environment/skip summary. Missing optional dependencies, platform limitations and owner-only flows are distinguished. A root run must retain the binding/owner refusal tests; it deliberately cannot certify ordinary-user startup, and the installed gateway's root guard is unchanged. Compare exact skipped test IDs and reasons, not totals alone. A successful synthetic test suite with skips does not verify real account authorization, production service startup, appliance control or VM recovery.
