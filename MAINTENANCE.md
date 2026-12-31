@@ -122,7 +122,7 @@ python3 mcp_client.py check --url http://127.0.0.1:9271/mcp \
 
 ```sh
 python3 maintenance.py upgrade-plan --kind native \
-  --current-version 0.12.1 --target-version 0.13.0 \
+  --current-version 0.13.0 --target-version 0.14.0 \
   --snapshot "$SNAP" --candidate /absolute/trusted/extracted-target-native \
   --current-release /absolute/trusted/current-release \
   --target-release /absolute/trusted/target-release \
@@ -139,8 +139,8 @@ python3 maintenance.py upgrade-plan --kind native \
 
 ```sh
 python3 maintenance.py upgrade-plan --kind container \
-  --current-version 0.12.1 --target-version 0.13.0 --snapshot "$SNAP" \
-  --current-image 'mhomebento:0.12.1' --target-image 'mhomebento:0.13.0' \
+  --current-version 0.13.0 --target-version 0.14.0 --snapshot "$SNAP" \
+  --current-image 'mhomebento:0.13.0' --target-image 'mhomebento:0.14.0' \
   --current-local-image-id "$OLD_IMAGE_ID" --target-local-image-id "$NEW_IMAGE_ID" \
   --current-release /absolute/trusted/current-release \
   --target-release /absolute/trusted/target-release \

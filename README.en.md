@@ -9,7 +9,7 @@
 Your home · Your terminal · Your permissions
 
 [![CI](https://github.com/BuBuXSY/MHomeBento/actions/workflows/ci.yml/badge.svg)](https://github.com/BuBuXSY/MHomeBento/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.13.0-8b9dff?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.14.0-8b9dff?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-95f2cf?style=flat-square)
 
@@ -88,6 +88,12 @@ python3 startup.py verify --config ./config/config.json --port 9271
 
 An old-port allowlist fails with `loopback_host_port_mismatch` before credential loading or upstream access, not Xiaomi authorization expiry. The boundary verifier requires 401 for the exact Host without a token, and 403 for unapproved Host and Origin. It does not operate appliances or prove service identity; verify the matching household's read token, version and MCP tool list separately. All three startup commands return 78 for a binding mismatch; correctly bound POSIX root plan/run still refuses with exit 2. 🧪 Disposable demo devices remain off with retained brightness 40% and fan speed 25%, enabling numeric acceptance after confirmed simulated power-on; real appliances are unaffected. See [native startup and recovery](STARTUP.md).
 
+## 🧭 v0.14.0 · Device coverage review workbench
+
+- 📋 [Private device review worklist](CAPABILITY_MATRIX.md): prioritize each enrolled row from existing same-home audit pages and owner-selected config, separating offline, timeout, spec/alias, missing receipts and unsampled rows. No rescan.
+- 🔎 Optionally include the existing App v1 checklist to reconcile owner-confirmed visible features with captured gateway evidence. Preserve worksheet keys; a purifier raw fan-level code is never a percentage.
+- 🔒 Write local enrollment IDs only into a new private worklist, with anonymous stdout summary. No retries, control, login refresh, access changes, root-cause claims or App parity promises.
+
 ## 🌿 v0.13.0 · Broader appliance coverage
 
 | 🧭 Improvement | 🔍 Capability and evidence |
@@ -138,7 +144,7 @@ Offline matrix, scene-edit preview and history tools add no MCP calls. The contr
 
 ## 🎯 Road to 1.0
 
-Version **0.13.0** remains an enhanced pilot. Focus on exact model diagnostics for unknown/unavailable devices, app-state parity, measured latency, recovery, low-risk control acceptance and real cross-platform deployments. CI and simulated MCP tests do not establish physical appliance compatibility.
+Version **0.14.0** remains an enhanced pilot. Focus on exact model diagnostics for unknown/unavailable devices, app-state parity, measured latency, recovery, low-risk control acceptance and real cross-platform deployments. CI and simulated MCP tests do not establish physical appliance compatibility.
 
 ---
 
@@ -180,7 +186,7 @@ Once the owner signs in using the separate community provider's own QR flow, run
 
 See [community account provider](COMMUNITY_CLOUD.md): an owner signs in using the independently installed mijiaAPI 5.0.0 QR flow, selects an exact home ID and reviews an enrolled read-only catalog. The upstream does not prove an unambiguous writable service or ownership, so cloud writes remain disabled. The [native LAN route](MIOT_NATIVE.md) supports exact owner-authorized IP/model/token and explicit control grants for ordinary supported lights/fans; extended sensor/purifier/humidifier mappings remain read-only. Each real household and physical operation needs separate owner-side acceptance. Terminal now has paged whole-home overview, optional foreground owner-confirmed controls and per-device capabilities.
 
-## ✅ Road to 1.0.0: release acceptance (current version is 0.13.0)
+## ✅ Road to 1.0.0: release acceptance (current version is 0.14.0)
 
 Compare the owner's Mi Home app inventory with the selected-home provider coverage report, including unsupported and unmatched rows. Run `python3 mhome.py --token-file /private/read.token --json audit --limit 5` and follow `next_offset`. Each page is read-only and contains no raw account IDs, device IDs from Xiaomi, IPs, tokens, device names or state values. A nonzero exit means not all rows in the page reported; a successful page does not verify physical control. See [community coverage and release gate](COMMUNITY_CLOUD.md).
 

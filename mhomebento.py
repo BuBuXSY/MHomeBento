@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MHomeBento 0.13.0: small, authenticated, allowlisted home MCP gateway."""
+"""MHomeBento 0.14.0: small, authenticated, allowlisted home MCP gateway."""
 import argparse
 import hmac
 import ipaddress
@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib import request, parse, error
 from private_files import PrivateFileError, verify_private, private_directory, write_private_new
 
-VERSION = "0.13.0"
+VERSION = "0.14.0"
 MAX_BODY = 65536
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 DOMAINS = {"light", "fan", "climate", "sensor", "binary_sensor", "vacuum", "cover", "humidifier", "media_player", "air_purifier", "switch"}

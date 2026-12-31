@@ -1,5 +1,10 @@
 # 📝 Changelog
 
+## 0.14.0
+- Owner-local, preview-only prioritized device review worklist from validated existing audit pages and selected community enrollment; optional existing v1 App worksheet. Distinguish exact field evidence, upstream errors, metadata exclusions, unreviewed and unsampled rows. New private file only; anonymous stdout; no raw values, device names, upstream IDs, account or provider queries.
+- App reconciliation credits exact purifier raw fan-level code receipts without inferring percentage or physical control. Reject non-integer or out-of-bounds purifier enum values; distinguish legacy evidence without exact receipt. No worksheet-key migration.
+- Bilingual README, capability and upgrade guides synchronized. Existing live gateway and device-control policy unchanged.
+
 ## 0.13.0
 - Strict community air-purifier read profile based on public MIoT service/tuple and pinned provider alias checks: power distinct from indicator, raw fan-level and mode codes, temperature/humidity, unit-bearing PM2.5, filter life percentage and used hours. Unsupported/malformed/ambiguous fields remain excluded. No new device control or cloud write.
 - Owner-local historical filter-life review includes purifier with exact typed receipt. Read-only dashboard labels for filter and raw mode/level codes.
