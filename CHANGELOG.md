@@ -1,5 +1,10 @@
 # 📝 Changelog
 
+## 0.17.0
+- Centralize the existing backend control-policy allowlist and keep community/standalone fail-closed; no provider or new authorization integration.
+- Add an anonymous, role-scoped configuration-only authorization-path summary to existing MCP gateway and connection reports; no extra reads, credentials, tools, permissions, or actual device writes. Distinguish path eligibility from upstream account, device capability and physical verification.
+- Show the status in the terminal and dashboard with legacy fallback, synchronize bilingual README and field acceptance guide. Independent official household authorization and physical acceptance remain pending.
+
 ## 0.16.0
 - Add one-device, read-token-only loopback control-readiness check. Stop read-only community and unauthorized standalone before appliance queries; distinguish exact state and detected boolean capability, never actual permission, control or physical verification. No new permissions, scanning, writes, credential extraction or remote actuation.
 - Document first physical lamp pilot with owner-attested App and physical power observations, separate consent for native grant and each operation, preserving original read-only deployments.

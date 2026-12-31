@@ -42,6 +42,31 @@ class ScopedTests(unittest.TestCase):
         for tool in ("get_device_state","get_device_profile","get_device_capabilities","get_device_compatibility","get_device_history"):
             with self.assertRaises(h.Rejected):self.g.tool(tool,{"device_id":"fan"},role)
         with self.assertRaises(h.Rejected):self.g.tool("get_room_overview",{"room":"Study"},role)
+    def test_authorization_summary_scope_and_no_appliance_io(self):
+        self.g.backend.read=MagicMock(side_effect=AssertionError("no device read"))
+        self.g.backend.set=MagicMock(side_effect=AssertionError("no device write"))
+        for role,visible,grants,catalog in (
+            ("read",3,0,False),("control",3,2,True),
+            (self.role("muse"),1,1,True),(self.role("viewer"),1,0,False)
+        ):
+            with self.subTest(role=role):
+                summary=self.g.tool("get_gateway_info",{},role)["authorization_path"]
+                self.assertEqual(summary["status"],"simulation_only")
+                self.assertEqual(summary["visible_enrolled_devices"],visible)
+                self.assertEqual(summary["visible_devices_with_operation_grants"],grants)
+                self.assertEqual(summary["credential_control_catalog"],catalog)
+                for key in ("backend_has_real_control_route","upstream_authorization_verified",
+                            "device_capability_verified","physical_verification"):
+                    self.assertIs(summary[key],False)
+                self.assertEqual(summary["summary_network_calls"],0)
+                self.assertEqual(summary["summary_control_commands_sent"],0)
+                for private in ("living_room_light","room_temperature","Study","muse","codex","viewer"):
+                    self.assertNotIn(private,json.dumps(summary))
+        self.g.backend.read.assert_not_called();self.g.backend.set.assert_not_called()
+        self.g.clients[self.role("viewer")]["expires"]=time.time()-1
+        with self.assertRaises(h.Rejected):
+            self.g.authorization_path("client:viewer")
+
     def test_scope_limits_actual_control(self):
         role=self.role("muse")
         info=self.g.tool("get_device_compatibility",{"device_id":self.lamp},role)

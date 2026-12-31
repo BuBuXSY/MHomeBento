@@ -38,6 +38,22 @@ class StandaloneTests(unittest.TestCase):
         self.assertEqual(g.tool("get_connection_status",{},"read")["directory_status"],"not_connected")
         self.assertIsNone(g.tool("get_gateway_info",{},"read")["devices"])
         with self.assertRaises(h.Rejected):h.init(self.root,"standalone")
+    def test_authorization_path_actual_readlink_and_fixed_blocker(self):
+        url=self.serve()
+        link=ReadLink(url,self.token)
+        report=link.check()
+        path=report["gateway"]["authorization_path"]
+        self.assertEqual(path["status"],"awaiting_official_authorization")
+        self.assertEqual(path["route"],"none")
+        self.assertIsNone(path["visible_enrolled_devices"])
+        self.assertFalse(path["backend_has_real_control_route"])
+        self.assertFalse(path["upstream_authorization_verified"])
+        self.assertEqual(path["summary_network_calls"],0)
+        self.assertEqual(path["summary_control_commands_sent"],0)
+        self.assertEqual(path,link.decode_tool(link.remote_tool("get_connection_status"))["authorization_path"])
+        self.assertNotIn(self.token.read_text().strip(),json.dumps(path))
+        self.assertEqual(set(link.available),{"get_gateway_info","get_connection_status"})
+
     def test_standalone_rejects_real_device_or_control_config(self):
         cases={"allow_writes":True,"dashboard_enabled":True,"history_enabled":True,
                "devices":[{"id":"lamp"}],"clients":[{}],"scenes":[{}],
