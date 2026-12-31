@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MHomeBento 0.15.0: small, authenticated, allowlisted home MCP gateway."""
+"""MHomeBento 0.17.0: small, authenticated, allowlisted home MCP gateway."""
 import argparse
 import hmac
 import ipaddress
@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib import request, parse, error
 from private_files import PrivateFileError, verify_private, private_directory, write_private_new
 
-VERSION = "0.16.0"
+VERSION = "0.17.0"
 MAX_BODY = 65536
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 DOMAINS = {"light", "fan", "climate", "sensor", "binary_sensor", "vacuum", "cover", "humidifier", "media_player", "air_purifier", "switch"}
@@ -33,6 +33,23 @@ OPS = {"light": {"power", "brightness", "color_temperature"}, "fan": {"power", "
        "climate": {"cool_temperature"}, "sensor": set(), "binary_sensor": set(),
        "vacuum": {"vacuum_start","vacuum_pause","vacuum_dock"}, "cover": set(), "humidifier": set(), "media_player": set(), "air_purifier": set(), "switch": set()}
 ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+
+# Independent backend contract: configuration policy, not runtime authorization.
+# A new backend must be explicitly reviewed here before accepting any write.
+_BACKEND_ACCESS = {
+    "standalone": ("none", "official_household_authorization_required", False, False),
+    "demo": ("simulation", "simulation_only", False, True),
+    "community_cloud": ("community_directory", "community_read_only", False, False),
+    "mijia_cloud": ("legacy_community_directory", "community_read_only", False, False),
+    "miot_lan": ("exact_local_device", "owner_enrolled_local_device", True, True),
+    "ha": ("official_ha_integration", "owner_configured_ha_integration", True, True),
+}
+
+def backend_accepts_writes(kind):
+    entry = _BACKEND_ACCESS.get(kind)
+    return bool(entry and entry[3])
+
+
 
 class Rejected(Exception):
     pass
@@ -463,7 +480,8 @@ class Gateway:
             raise Rejected("Legacy experimental Mi Home adapter requires explicit experimental_mi_home=true; official Xiaomi Home (ha) is preferred")
         if os.name=="nt" and self.kind=="mijia_cloud":raise Rejected("Legacy community cloud adapter is POSIX-only; use official Xiaomi Home on Windows")
         self.write_enabled=c.get("allow_writes") is True
-        if self.kind in {"mijia_cloud","community_cloud"} and self.write_enabled:raise Rejected("Community cloud is experimental and read-only")
+        if self.write_enabled and not backend_accepts_writes(self.kind):
+            raise Rejected("Community cloud is experimental and read-only" if self.kind in {"mijia_cloud","community_cloud"} else "Backend is read-only; control authorization unavailable")
         self.dashboard_enabled=c.get("dashboard_enabled") is True
         self.read_token=secret_file(base/c["read_token_file"])
         self.control_token=secret_file(base/c["control_token_file"]) if self.write_enabled else None
@@ -567,12 +585,12 @@ class Gateway:
     def visible_devices(self,role):
         return [d for d in self.devices.values() if self.visible(role,d)]
     def allowed_for(self,role,d):
-        if not self.write_enabled or not self.visible(role,d):return []
+        if not backend_accepts_writes(self.kind) or not self.write_enabled or not self.visible(role,d):return []
         if role=="control":return list(d.get("allowed_ops",[]))
         if role=="read":return []
         return sorted(set(self.clients[role]["devices"].get(d["id"],())) & set(d.get("allowed_ops",[])))
     def can_write(self,role):
-        return self.write_enabled and self.active_role(role) and (role=="control" or any(self.allowed_for(role,d) for d in self.visible_devices(role)))
+        return backend_accepts_writes(self.kind) and self.write_enabled and self.active_role(role) and (role=="control" or any(self.allowed_for(role,d) for d in self.visible_devices(role)))
     def scene_visible(self,role,scene):
         return all(self.visible(role,self.devices[a["device_id"]]) for a in scene["actions"])
     def check_grant(self,role,d,op):
@@ -617,6 +635,50 @@ class Gateway:
         except Rejected:
             self.record(d,"observation","unavailable");raise
         return self.observe(d,data)
+    def authorization_path(self, role):
+        """Role-scoped configuration evidence, with no provider or appliance calls.
+
+        This is descriptive only; actual control still revalidates exact grants,
+        live capabilities, and state. Do not infer Xiaomi account validity.
+        """
+        if not self.active_role(role):
+            raise Rejected("Credential expired or invalid")
+        route, authorization_basis, real_control_path, accepts_writes = _BACKEND_ACCESS[self.kind]
+        visible = self.visible_devices(role)
+        permitted = sum(1 for d in visible if self.allowed_for(role,d))
+        if self.kind == "standalone":
+            status = "awaiting_official_authorization"
+        elif not accepts_writes:
+            status = "provider_read_only"
+        elif self.kind == "demo":
+            status = "simulation_only"
+        elif not visible:
+            status = "no_visible_enrollment"
+        elif not self.write_enabled:
+            status = "gateway_writes_disabled"
+        elif role == "read":
+            status = "credential_read_only"
+        elif not permitted:
+            status = "no_visible_operation_grants"
+        else:
+            status = "live_device_preflight_required"
+        return {
+            "schema_version": 1,
+            "route": route,
+            "authorization_basis": authorization_basis,
+            "status": status,
+            "backend_has_real_control_route": real_control_path,
+            "evidence_scope": "local_configuration_only",
+            "visible_enrolled_devices": len(visible) if self.kind != "standalone" else None,
+            "visible_devices_with_operation_grants": permitted,
+            "credential_control_catalog": self.can_write(role),
+            "upstream_authorization_verified": False,
+            "device_capability_verified": False,
+            "physical_verification": False,
+            "summary_network_calls": 0,
+            "summary_control_commands_sent": 0,
+        }
+
     def connection_status(self,role):
         out={"backend":self.kind,"mcp_authenticated":True,"xiaomi_account_status":"not_verified",
              "note":"Directory access is not proof of current Xiaomi OAuth token or device connectivity."}
@@ -647,6 +709,7 @@ class Gateway:
                 out.update(directory_status="unavailable",ha_required=False,device_control_available=False,
                            failure_category=community_read_failure(exc if isinstance(exc,BridgeError) else None)["read_diagnostics"]["failure_category"])
         else:out["directory_status"]="experimental_not_checked"
+        out["authorization_path"]=self.authorization_path(role)
         return out
     def device_profile(self,d,role):
         report=self.compatibility(d,role)
@@ -688,13 +751,14 @@ class Gateway:
                 return {"version":VERSION,"backend":"standalone","simulated":False,"mode":"read_only",
                         "scope":"awaiting_official_authorization","client_id":"owner","ha_required":False,
                         "devices":None,"rooms":None,"scenes":None,"home_access_verified":False,
+                        "authorization_path":self.authorization_path(role),
                         "note":"Independent MCP runtime only; official Xiaomi household authorization is not connected."}
             return {"version":VERSION,"backend":self.kind,"simulated":self.kind=="demo",
                     "mode":"control" if self.can_write(role) else "read_only",
                     "client_id":role.split(":",1)[1] if role.startswith("client:") else "owner",
                     "scope":"xiaomi_home_only" if self.kind=="ha" else "simulation" if self.kind=="demo" else "experimental_mi_home",
                     "devices":len(self.visible_devices(role)),"rooms":len({d["room"] for d in self.visible_devices(role)}),
-                    "scenes":sum(self.scene_visible(role,s) for s in self.scenes.values()),"note":"Configuration only; does not establish backend connectivity."}
+                    "scenes":sum(self.scene_visible(role,s) for s in self.scenes.values()),"authorization_path":self.authorization_path(role),"note":"Configuration only; does not establish backend connectivity."}
         if name=="get_connection_status":
             if args:raise Rejected("Unexpected arguments")
             return self.connection_status(role)
@@ -828,7 +892,7 @@ class Gateway:
         """Only operations supported by current device evidence, with narrowed ranges."""
         # A reported on/off state from a read-only provider is not evidence
         # of a supported write operation, even when an upstream spec has RW.
-        if self.kind in {"community_cloud", "mijia_cloud"}:return {}
+        if not backend_accepts_writes(self.kind):return {}
         if self.kind=="miot_lan" and "miot_read_properties" in d:return {}
         state=before.get("state");attrs=before.get("attributes",{})
         if not isinstance(state,str) or state in ("unknown","unavailable","offline","") or not isinstance(attrs,dict):return {}

@@ -14,6 +14,39 @@ credentials, account authorization, scene execution or cloud write is added.
 该设备的具体操作权限并准备控制凭证。既有 read.token 不能执行此验收；绝不因此升级其
 权限。使用独立私有控制凭证，确保凭证不是聊天消息或共享日志的一部分。
 
+<a id="authorization-path"></a>
+
+## 🔐 v0.17.0 授权路径诊断 / Authorization-path diagnostics
+
+已有 `get_gateway_info` 与 `get_connection_status` 返回附加 `authorization_path`
+(schema version 1)，不增加工具或额外上游请求。前者完全基于已加载配置，后者原有目录
+检查仍可能访问上游；嵌套摘要的 `summary_network_calls=0` 只描述摘要自身。
+`mhome.py ... home` 与 `auth`、Web 面板显示固定分类；旧网关保留既有行为。
+
+| status | 含义 / Meaning |
+|---|---|
+| `awaiting_official_authorization` | 独立空网关，尚无官方授权 / Independent authorization pending |
+| `provider_read_only` | 社区目录后端，严格只读 / Community read only |
+| `simulation_only` | 演示，不连接设备 / Simulation only |
+| `no_visible_enrollment` | 当前凭证范围没有设备 / No visible device enrollment |
+| `gateway_writes_disabled` | 网关未启用写入 / Writes disabled |
+| `credential_read_only` | 当前读取凭证无控制 / Read credential |
+| `no_visible_operation_grants` | 当前可见设备无操作许可 / No visible operation grants |
+| `live_device_preflight_required` | 有配置许可，实际状态和能力仍未核验 / Configured grant, live preflight still required |
+
+`backend_has_real_control_route` 仅描述现有后端类别是否有真实控制实现，
+**不**表示已获得上游授权或某台设备已可控；`credential_control_catalog` 表示当前凭证
+现有的工具目录策略，不保证任何单台设备的实际可控性。各计数仅限当前可见范围；
+`upstream_authorization_verified`、`device_capability_verified` 和
+`physical_verification` 固定为 false；独立模式设备数为 null 而非已核实的零。
+本功能不新增第三方 OAuth 应用身份、SDK、云写权限、设备探测、登录、摄像头或自动化。
+仍按下文单台真实设备流程；不从 Miloco 或官方 HA 集成借用账号身份或令牌。
+
+The summary is strictly local configuration evidence. Existing directory checks are unchanged.
+Its backend route classification is not account authorization or physical readiness;
+only the existing exact-device, owner-approved live preflight can establish additional evidence.
+No new provider, credential workflow, control operation, or appliance query is added.
+
 ## 0. 🧭 真实设备就绪检查 / Read-only readiness (v0.16.0)
 
 先只选择一台能现场观察的普通灯；无 HA 的用户先按

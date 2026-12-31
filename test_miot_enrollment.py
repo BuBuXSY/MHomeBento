@@ -90,6 +90,14 @@ class EnrollmentTests(unittest.TestCase):
             self.assertFalse(gateway.write_enabled);self.assertIsNone(gateway.control_token)
             catalog={t["name"] for t in gateway.tools("read")}
             self.assertNotIn("set_device",catalog);self.assertNotIn("run_scene",catalog)
+            path=gateway.tool("get_gateway_info",{},"read")["authorization_path"]
+            self.assertEqual(path["route"],"exact_local_device")
+            self.assertEqual(path["status"],"gateway_writes_disabled")
+            self.assertTrue(path["backend_has_real_control_route"])
+            self.assertFalse(path["device_capability_verified"])
+            self.assertFalse(path["upstream_authorization_verified"])
+            self.assertEqual(path["visible_devices_with_operation_grants"],0)
+            self.assertNotIn("192.168.1.7",json.dumps(path))
             obj.info.assert_not_called();obj.get_property_by.assert_not_called();obj.set_property_by.assert_not_called()
 
     def test_mismatch_spec_no_fetch_or_output(self):

@@ -315,6 +315,22 @@ class HTTPTests(unittest.TestCase):
         FakeHA.members[0]["ha_device_id"]="b"*32
         r=g.tool("get_device_profile",{"device_id":"lamp"},"read")
         self.assertEqual(r["read_status"],"unavailable");self.assertEqual(r["metadata"],{})
+    def test_official_configured_route_not_a_live_control_claim(self):
+        g=self.server.gateway
+        for role,status,grants in (("read","credential_read_only",0),("control","live_device_preflight_required",1)):
+            out=g.tool("get_gateway_info",{},role)["authorization_path"]
+            self.assertEqual(out["status"],status)
+            self.assertTrue(out["backend_has_real_control_route"])
+            self.assertEqual(out["visible_devices_with_operation_grants"],grants)
+            self.assertFalse(out["upstream_authorization_verified"])
+            self.assertFalse(out["physical_verification"])
+        self.assertEqual(FakeHA.calls,[])
+        g.devices["lamp"]["allowed_ops"]=[]
+        self.assertEqual(g.authorization_path("control")["status"],"no_visible_operation_grants")
+        g.devices.clear()
+        self.assertEqual(g.authorization_path("control")["status"],"no_visible_enrollment")
+        self.assertEqual(FakeHA.calls,[])
+
     def test_official_connection_not_claiming_xiaomi_login(self):
         g=self.server.gateway
         r=g.tool("get_connection_status",{},"read")
@@ -363,6 +379,31 @@ class CommunityRuntimeTests(unittest.TestCase):
                                                                dict(row,id="third",community_did="test_did3")]}
         self.config_path=self.root/"config.json"
         self.config_path.write_text(json.dumps(self.config))
+    def test_community_directory_readiness_never_creates_write_route(self):
+        with patch("community_backend.MijiaProvider") as provider:
+            g=h.Gateway(self.config,self.root)
+            p=g.tool("get_gateway_info",{},"read")["authorization_path"]
+            self.assertEqual(p["status"],"provider_read_only")
+            self.assertFalse(p["backend_has_real_control_route"])
+            self.assertFalse(p["credential_control_catalog"])
+            provider.return_value.discover.assert_not_called()
+            rows=[dict(x) for x in self.config["devices"]]
+            provider.return_value.discover.return_value=rows
+            connected=g.tool("get_connection_status",{},"read")
+            self.assertEqual(connected["directory_status"],"community_accessible")
+            self.assertEqual(connected["authorization_path"],p)
+            provider.return_value.discover.assert_called_once()
+            provider.return_value.read.assert_not_called()
+            provider.return_value.set.assert_not_called()
+            # Even a malformed internal state cannot expand this backend.
+            g.write_enabled=True
+            self.assertFalse(g.can_write("control"))
+            self.assertEqual(g.allowed_for("control",g.devices["first"]),[])
+            self.assertEqual(g.supported(g.devices["first"],{"state":"on","attributes":{}},False),{})
+            p2=g.authorization_path("control")
+            self.assertEqual(p2["status"],"provider_read_only")
+            self.assertEqual(p2["visible_devices_with_operation_grants"],0)
+
     def test_listener_host_port_mismatch_rejected_before_sdk_or_provider(self):
         import community_backend as cb
         for command in ("check","serve"):

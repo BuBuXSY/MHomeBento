@@ -44,6 +44,18 @@ class TerminalTests(unittest.TestCase):
         rows=json.loads(r.stdout)["devices"];self.assertEqual([x["id"] for x in rows],[self.id])
         r=self.cli("state",self.id);self.assertEqual(r.returncode,0,r.stderr);self.assertIn("off",r.stdout)
         self.assertNotIn((self.root/"read.token").read_text().strip(),r.stdout)
+    def test_auth_path_cli_and_legacy_rendering(self):
+        r=self.cli("--json","auth")
+        self.assertEqual(r.returncode,0,r.stderr)
+        summary=json.loads(r.stdout)["authorization_path"]
+        self.assertEqual(summary["status"],"simulation_only")
+        self.assertFalse(summary["physical_verification"])
+        self.assertIn("仅模拟",self.cli("auth").stdout)
+        self.assertIn("旧网关",t.auth_path_text({}))
+        self.assertIn("未知回执",t.auth_path_text({"authorization_path":{"schema_version":1,"status":[]}}))
+        self.assertNotIn("private-value",t.auth_path_text({"authorization_path":{"schema_version":1,"status":"private-value"}}))
+        self.assertIn("摘要不可用",t.auth_path_text({"authorization_path":{"schema_version":True,"status":"simulation_only"}}))
+
     def test_terminal_daily_commands(self):
         for cmd in (("auth",),("profile",self.id),("room","客厅"),("history",self.id)):
             with self.subTest(cmd=cmd):

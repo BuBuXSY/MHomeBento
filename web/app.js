@@ -65,7 +65,10 @@ async function update(offset=0,initial=false,nav="reset"){
     if(initial){
       const info=await call("get_gateway_info");if(start!==epoch)return;
       // Even if a control token was entered, this UI never issues control calls.
-      $("backend").textContent=(info.simulated?"模拟":info.backend)+" · "+info.version;
+      const routeLabels={awaiting_official_authorization:"待官方授权",provider_read_only:"社区只读",simulation_only:"模拟",no_visible_enrollment:"无登记设备",gateway_writes_disabled:"写入未启用",credential_read_only:"当前凭证只读",no_visible_operation_grants:"无操作许可",live_device_preflight_required:"仍需实机预检"};
+      const path=info.authorization_path;
+      const route=path?.schema_version===1&&typeof path.status==="string"&&Object.hasOwn(routeLabels,path.status)?routeLabels[path.status]:"";
+      $("backend").textContent=(info.simulated?"模拟":info.backend)+" · "+info.version+(route?" · "+route:"");
       $("kinds").replaceChildren(new Option("全部类型",""));
       for(const [key,icon] of Object.entries(icons))$("kinds").append(new Option(icon+" "+labels[key],key));
       const rooms=await call("list_rooms");if(start!==epoch)return;

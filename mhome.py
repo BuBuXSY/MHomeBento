@@ -20,6 +20,26 @@ def safe(value):
     """Untrusted names/states cannot emit terminal escape sequences or control lines."""
     return "".join(ch if unicodedata.category(ch) not in {"Cc","Cf","Cs"} else "�" for ch in str(value))[:180]
 
+AUTH_PATH_LABELS={
+    "awaiting_official_authorization":"尚未接入独立官方家庭授权",
+    "provider_read_only":"社区后端仅允许读取",
+    "simulation_only":"仅模拟，不连接真实设备",
+    "no_visible_enrollment":"当前范围无登记设备",
+    "gateway_writes_disabled":"网关写入未启用",
+    "credential_read_only":"当前凭证仅允许读取",
+    "no_visible_operation_grants":"当前范围无设备操作许可",
+    "live_device_preflight_required":"已有配置许可，仍须逐设备实时预检",
+}
+
+def auth_path_text(data):
+    path=data.get("authorization_path")
+    if not isinstance(path,dict) or type(path.get("schema_version")) is not int or path["schema_version"]!=1:
+        return "授权路径摘要不可用（旧网关或未知回执）"
+    status=path.get("status")
+    if not isinstance(status,str):
+        return "授权路径摘要不可用（未知回执）"
+    return AUTH_PATH_LABELS.get(status,"授权路径摘要不可用（未知回执）")
+
 def pretty(command,data):
     if command=="home":
         if data.get("scope")=="awaiting_official_authorization":
@@ -27,6 +47,7 @@ def pretty(command,data):
         return "\n".join(["🏠 MHomeBento "+safe(data.get("version","?")),
             "🔗 "+safe(data.get("backend","?"))+" · "+safe(data.get("scope","?")),
             "🔒 "+safe(data.get("mode","?")),
+            "🧭 "+auth_path_text(data),
             "📦 "+safe(data.get("devices",0))+" 台已登记设备 · "+safe(data.get("rooms",0))+" 个房间 · "+safe(data.get("scenes",0))+" 个固定场景",
             "ℹ️ 配置概要，不代表所有设备在线。"])
     if command=="rooms":
@@ -47,6 +68,7 @@ def pretty(command,data):
             return "🔐 MCP 凭证已通过｜独立模式\n⏳ 米家官方账号授权尚未接入；未连接真实设备，不提供家电控制。"
         lines=["🔐 MCP 凭证已通过｜"+safe(data.get("backend","?")),
                "📡 设备目录："+safe(data.get("directory_status","unknown")),
+               "🧭 "+auth_path_text(data),
                "  已验证登记设备："+safe(data.get("enrolled_verified","—"))+" / "+safe(data.get("enrolled_total","—")),
                "ℹ️ 目录访问不等于账号授权或物理验证；社区后端需单独确认实际设备。"]
     elif command=="profile":
